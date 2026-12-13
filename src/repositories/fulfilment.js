@@ -21,7 +21,9 @@ const Fulfilment = {
     const where = scope === "mine" ? `f.status='claimed' AND ($2::uuid IS NULL OR f.claimed_by_user_id=$2::uuid)`
       : scope === "done" ? `f.status IN ('completed','declined','cancelled')` : `f.status='open'`;
     const order = scope === "done" ? "f.updated_at DESC" : "f.created_at ASC";
-    const { rows } = await db.query(`SELECT ${COLS} ${FROM} WHERE f.agency_id=$1 AND ${where} ORDER BY ${order} LIMIT 100`, [agencyId, userId || null]);
+    // Only the 'mine' scope references $2; Postgres refuses a statement that is given more parameters than it uses.
+    const params = scope === "mine" ? [agencyId, userId || null] : [agencyId];
+    const { rows } = await db.query(`SELECT ${COLS} ${FROM} WHERE f.agency_id=$1 AND ${where} ORDER BY ${order} LIMIT 100`, params);
     return rows;
   },
 
