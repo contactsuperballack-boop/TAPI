@@ -38,7 +38,7 @@ async function makeCheckoutFixture({ offerExpiry = new Date(Date.now() + 60 * 60
         expires_at, approved_customer_total_minor, approved_customer_currency)
      VALUES ($1,$2,$3,$4,500,'USD',0,'active',now()+interval '30 minutes',75000000,'NGN') RETURNING id`,
     [agencyId, trip.id, item.id, offer.id])).rows[0];
-  return { tripId: trip.id, itemId: item.id, approvalId: approval.id, offerId: offer.id };
+  return { tripId: trip.id, itemId: item.id, tripItemId: item.id, approvalId: approval.id, offerId: offer.id };
 }
 
 test("trip-item status constraint accepts payment, ticketing and consultant-fulfilment states", async () => {

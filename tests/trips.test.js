@@ -95,9 +95,11 @@ test("list, add-offer-to-trip (server-side price), travellers (masked passport),
      VALUES ($1,$2,'flight','letsfg','ref-ui-1',321.5,'NGN','{"airline":"BA","stops":0}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, A.agencyId]);
   const t = await request(app).post("/v1/trips").set(auth(A.apiKey)).send({ title: "UI trip", startDate: "2026-12-10", endDate: "2026-12-17" });
   expect(t.body.start_date).toBe("2026-12-10");                      // plain text, no timezone shift
-  const add = await request(app).post(`/v1/trips/${t.body.id}/items`).set(auth(A.apiKey)).send({ kind: "flight", offerId: o.rows[0].id, price: 1 });
+  // A client-supplied price is refused outright (unknown field) rather than silently ignored; the price is always the server's.
+  expect((await request(app).post(`/v1/trips/${t.body.id}/items`).set(auth(A.apiKey)).send({ kind: "flight", offerId: o.rows[0].id, price: 1 })).status).toBe(400);
+  const add = await request(app).post(`/v1/trips/${t.body.id}/items`).set(auth(A.apiKey)).send({ kind: "flight", offerId: o.rows[0].id });
   expect(add.status).toBe(201);
-  expect(Number(add.body.quoted_price)).toBe(321.5);               // the body's price: 1 is ignored
+  expect(Number(add.body.quoted_price)).toBe(321.5);               // the offer's price, set by the server
   expect((await request(app).post(`/v1/trips/${t.body.id}/items`).set(auth(B.apiKey)).send({ kind: "flight", offerId: o.rows[0].id })).status).toBe(404);
   expect((await request(app).post(`/v1/trips/${t.body.id}/items`).set(auth(A.apiKey)).send({ kind: "hotel", offerId: o.rows[0].id })).status).toBe(404);
   const list = await request(app).get("/v1/trips").set(auth(A.apiKey));
