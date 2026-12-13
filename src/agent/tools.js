@@ -4,6 +4,7 @@
 // asserts this list never grows a money-moving tool.
 const { toModelView } = require("./piiBoundary");
 const { labelPrice } = require("../domain/priceProvenance");
+const { planTravelFund, TravelFundError, CATEGORIES, TIMINGS } = require("../domain/travelFund");
 
 const IATA = /^[A-Z]{3}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -34,6 +35,14 @@ const TOOL_SPECS = [
     destination: { type: "string" }, checkIn: { type: "string", description: "YYYY-MM-DD" }, checkOut: { type: "string", description: "YYYY-MM-DD" }, adults: { type: "number" }, rooms: { type: "number" } } } },
   { name: "propose_item", description: "Add an offer from the latest search to the trip as a PROPOSAL for the user to review. Does not book or reserve anything.", inputSchema: { type: "object", required: ["kind", "offerId"], properties: {
     kind: { type: "string", enum: ["flight", "hotel"] }, offerId: { type: "string" } } } },
+  { name: "plan_travel_fund", description: "Read-only trip budget and savings planner. Give it your itemised cost ESTIMATES and the traveller's savings facts; it returns the budget with a 10-15% buffer, the weekly/monthly savings needed, two locked-savings buckets with maturity dates and a clearly labelled interest estimate. It does all the arithmetic: never calculate totals, contributions or interest yourself. It cannot move, lock or save money, and it recommends no financial product.", inputSchema: { type: "object", required: ["items", "currency", "saved", "departure"], properties: {
+    items: { type: "array", description: "Itemised cost estimates", items: { type: "object", required: ["category", "label", "amount", "timing"], properties: {
+      category: { type: "string", enum: CATEGORIES }, label: { type: "string" }, amount: { type: "number", description: "Estimated cost in the traveller's currency" },
+      timing: { type: "string", enum: TIMINGS, description: "upfront = paid weeks or months before travel (flights, visas, deposits); on_trip = spent during the trip" } } } },
+    currency: { type: "string", description: "3-letter code of the currency the traveller earns and saves in" }, destinationCurrency: { type: "string", description: "3-letter code, if different" },
+    saved: { type: "number", description: "Already saved for this trip (0 if none)" }, departure: { type: "string", description: "YYYY-MM-DD" },
+    apyPct: { type: "number", description: "Annual rate shown in the traveller's savings app; omit if unknown" }, contingencyPct: { type: "number", description: "10 to 15" },
+    firstPaymentDue: { type: "string", description: "YYYY-MM-DD of the first booking payment, if known" } } } },
 ];
 
 
@@ -114,6 +123,15 @@ function createToolHandlers(ctx, deps) {
       const r = await deps.tapi.searchHotels(a);
       if (r.status === "processing") return { status: "processing", offers: [], note: "Search still running; tell the user and try again later." };
       return { status: r.status, offers: slim("hotel", r.offers || []) };
+    },
+    // Pure calculation: no database, no supplier, no money movement. The model supplies estimates; code does the arithmetic.
+    async plan_travel_fund(a) {
+      req(a, "items", (v) => Array.isArray(v) && v.length > 0, "a non-empty list of cost lines");
+      req(a, "currency", (v) => /^[A-Z]{3}$/.test(v), "3-letter currency code, e.g. USD");
+      req(a, "saved", (v) => typeof v === "number" && v >= 0, "amount already saved (0 if none)");
+      req(a, "departure", (v) => DATE.test(v), "YYYY-MM-DD");
+      try { return planTravelFund(a, { today: now().toISOString().slice(0, 10) }); }
+      catch (e) { if (e instanceof TravelFundError) fail(e.message); throw e; }
     },
     async propose_item(a) {
       req(a, "kind", (v) => v === "flight" || v === "hotel", "flight or hotel");

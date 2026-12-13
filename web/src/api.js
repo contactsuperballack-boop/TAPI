@@ -79,6 +79,9 @@ export function createApi({ baseUrl = "", apiKey, fetchImpl = (...a) => globalTh
     patchTrip: (id, b) => request("PATCH", `/v1/trips/${id}`, { body: b }),
     events: (id) => request("GET", `/v1/trips/${id}/events`).then((r) => r.events),
     listTripDocuments: (id) => request("GET", `/v1/trips/${id}/documents`).then((r) => r.documents),
+    getFundPlan: (id) => request("GET", `/v1/trips/${id}/fund-plan`).then((r) => r.plan),
+    saveFundPlan: (id, b) => request("POST", `/v1/trips/${id}/fund-plan`, { body: b }).then((r) => r.plan),
+    fundPlanCheckIn: (id, actualSaved) => request("POST", `/v1/trips/${id}/fund-plan/check-in`, { body: { actualSaved } }),
     async uploadTripDocument(tripId, itemId, file, kind) {
       let res;
       try { res = await fetchImpl(`${baseUrl}/v1/trips/${tripId}/items/${itemId}/documents`, { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/pdf", "X-File-Name": encodeURIComponent(file.name), "X-Document-Kind": kind }, body: file }); }

@@ -5,6 +5,7 @@ import { Banner, Chip, Field, Icon, Loading, Sheet, errText } from "./ui.jsx";
 import { Empty } from "./TripsView.jsx";
 import { SearchPanel } from "./SearchPanel.jsx";
 import { ChatPanel } from "./ChatPanel.jsx";
+import { FundPlanner } from "./FundPlanner.jsx";
 import { CheckoutCard } from "./CheckoutCard.jsx";
 import { budgetState, dateRange, describeItem, formatDate, formatMoney, itemStatusMeta, minutesLeft, priceLabelMeta, totalsByCurrency, tripStatusMeta, bookingDetailRows, journeyGuidance, journeyProgress } from "./format.js";
 
@@ -331,7 +332,7 @@ export function TripView({ api, tripId, go, onAuthError }) {
       <div aria-live="polite">{notice && <Banner tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Banner>}</div>
 
       <div className="tabs" role="tablist" aria-label="Trip sections">
-        {[["plan", "Plan"], ["find", "Find"], ["journey", "Journey"], ["assistant", "Assistant"], ["activity", "Activity"]].map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}
+        {[["plan", "Plan"], ["find", "Find"], ["journey", "Journey"], ["savings", "Savings"], ["assistant", "Assistant"], ["activity", "Activity"]].map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}
       </div>
 
       {tab === "plan" && (items.length === 0
@@ -361,6 +362,7 @@ export function TripView({ api, tripId, go, onAuthError }) {
         </section>
         <p className="sub">Supplier document retrieval is not yet automated. Agency staff can upload a PDF received through a supplier portal after the booking is confirmed; travellers can securely download documents attached to their own trips.</p>
       </div>}
+      {tab === "savings" && <FundPlanner api={api} trip={trip} />}
       {tab === "assistant" && <ChatPanel api={api} trip={trip} onChanged={reload} />}
       {tab === "activity" && (events === null ? <Loading n={2} /> : events.length === 0 ? <Empty title="No activity yet">Approvals, bookings and changes will appear here.</Empty>
         : <div className="timeline">{events.map((e) => <div key={e.id}><strong>{EV[e.type] || e.type}</strong><div className="sub">{formatDate(e.created_at, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}{e.payload && e.payload.reason ? ` · ${e.payload.reason}` : ""}</div></div>)}</div>)}

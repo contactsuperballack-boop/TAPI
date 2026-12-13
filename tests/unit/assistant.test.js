@@ -58,7 +58,7 @@ test("the model is never offered a money-moving or passport tool", async () => {
   await harness({ fx }).run("hi");
   const sent = JSON.parse(fx.bodies[0]);
   const names = sent.tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["get_traveller_profile", "propose_item", "search_flights", "search_hotels"]);
+  assert.deepEqual(names, ["get_traveller_profile", "plan_travel_fund", "propose_item", "search_flights", "search_hotels"]);
   assert.ok(!names.some((n) => /book|pay|approve|charge|passport|cancel/.test(n)));
   assert.match(sent.system, /untrusted data/);                 // injection guidance is in the prompt
 });

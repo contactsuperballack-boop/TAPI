@@ -151,6 +151,21 @@ async function session(viewport, tag) {
     await page.getByText("Booking stopped before any charge").waitFor();
     await page.screenshot({ path: `${shots}/${tag}-11-activity.png` });
   });
+  await step(`${tag}: savings tab builds a plan, shows it, and checks in`, async () => {
+    await page.getByRole("tab", { name: "Savings" }).click();
+    await page.getByLabel("Amount (USD)").first().fill("1200");
+    await page.getByLabel("Description").first().fill("Return flights");
+    await page.getByLabel("Already saved").fill("300");
+    await page.getByLabel("Departure date").fill("2027-10-16");
+    await page.getByRole("button", { name: "Save plan" }).click();
+    await page.getByText("Savings plan saved.").waitFor();
+    await page.getByText("Bucket A:").waitFor();
+    await page.getByText(/not financial advice/).first().waitFor();
+    await page.getByLabel("Saved now (USD)").fill("400");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    await page.getByText(/you have/).waitFor();
+    await page.screenshot({ path: `${shots}/${tag}-savings.png`, fullPage: true });
+  });
   await step(`${tag}: no page or console errors`, async () => { if (errors.length) console.log("     ", JSON.stringify(errors)); assert.deepEqual(errors, []); });
   await ctx.close();
 }

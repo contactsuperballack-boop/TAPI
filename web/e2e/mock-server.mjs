@@ -7,6 +7,30 @@ import { readFileSync, existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+const fundPlans = new Map();
+function mockFundPlan(b) {
+  const items = (b.items || []).map((it) => ({ category: it.category, label: it.label, amount: Number(it.amount), timing: it.timing }));
+  const subtotal = items.reduce((s, it) => s + it.amount, 0);
+  const pct = b.destinationCurrency && b.destinationCurrency !== b.currency ? 15 : 12;
+  const contingency = Math.round(subtotal * pct) / 100;
+  const total = Math.round((subtotal + contingency) * 100) / 100;
+  const saved = Number(b.saved || 0);
+  const gap = Math.max(0, total - saved);
+  const inputs = { items, currency: b.currency, contingencyPct: pct, saved, departure: b.departure };
+  for (const k of ["destinationCurrency", "apyPct", "firstPaymentDue"]) if (b[k] !== undefined && b[k] !== "") inputs[k] = b[k];
+  const monthlyCount = 9; const monthlyAmt = Math.ceil((gap / monthlyCount) * 100) / 100;
+  const schedule = { total, saved, gap, fundedBy: b.departure, feasible: true, weekly: { count: 42, amount: Math.ceil((gap / 42) * 100) / 100 }, biweekly: { count: 21, amount: Math.ceil((gap / 21) * 100) / 100 }, monthly: { count: monthlyCount, amount: monthlyAmt } };
+  const plan = {
+    budget: { currency: b.currency, items, subtotal, contingencyPct: pct, contingency, total, upfront: subtotal, onTrip: 0, onTripWithBuffer: contingency, byCategory: {}, notes: [], label: "estimate" },
+    schedule,
+    buckets: { A: { purpose: "Early booking liquidity: flights, visas and deposits. Use a flexible or short-lock option.", amount: subtotal, maturesOn: "2027-08-21" }, B: { purpose: "Main trip vault: accommodation balances, on-trip spending and the contingency buffer.", amount: contingency, maturesOn: "2027-10-06" } },
+    yield: b.apyPct !== undefined && b.apyPct !== "" ? { label: "estimate", apyPct: Number(b.apyPct), interest: 0, totalDeposited: gap, currency: b.currency, lockEnd: "2027-10-06", note: "Gross interest before any tax or fees, assuming the rate stays fixed and nothing is withdrawn early." }
+      : (b.currency === "USD" || b.currency === "EUR") ? { label: "illustrative_estimate", message: "Illustrative only (4% to 5% p.a.). Replace with the real rate from your savings product.", range: { low: { apyPct: 4, interest: 0 }, high: { apyPct: 5, interest: 0 } }, totalDeposited: gap, currency: b.currency, lockEnd: "2027-10-06", note: "Gross interest before any tax or fees, assuming the rate stays fixed and nothing is withdrawn early." }
+      : { label: "needs_rate", needsRate: true, message: `Tell me the annual rate your savings app shows for ${b.currency}; I will not guess one.`, totalDeposited: gap, currency: b.currency, lockEnd: "2027-10-06", note: "Gross interest before any tax or fees." },
+    disclaimers: ["These are planning estimates, not financial advice and not a promise of returns.", "Verify the exact interest rate, early-withdrawal penalties and deposit insurance in the savings product you choose. No specific bank, fund or app is recommended here.", `Keep the savings target in ${b.currency}, the currency you earn in. Never lock money past the date it is needed to book or travel.`],
+  };
+  return { tripId: null, plan, inputs, startDate: "2026-12-13", startSaved: saved, total, currency: b.currency, departure: b.departure, bucketAMaturesOn: "2027-08-21", lastCheck: null, lastCheckedAt: null, updatedAt: new Date().toISOString(), _stored: { total, start_saved: saved, departure: b.departure } };
+}
 const AG = "agency-1", HOUSE = "house-1";
 export function startMock({ port = 0, dist, agentAvailable = false } = {}) {
   const KEY = "good-key";
@@ -127,6 +151,20 @@ export function startMock({ port = 0, dist, agentAvailable = false } = {}) {
       return send(res, 200, { ...t, items: db.items.filter((i) => i.trip_id === t.id).map(itemView) });
     }
     if ((r = m(/^\/v1\/trips\/([^/]+)\/(events|messages|items)(\/.*)?$/))) { if (!tripFor(r[1])) return problem(res, 404, "NOT_FOUND", "Not found", "Trip not found"); }
+    if ((r = m(/^\/v1\/trips\/([^/]+)\/fund-plan$/))) {
+      if (!tripFor(r[1])) return problem(res, 404, "NOT_FOUND", "Not found", "Trip not found");
+      const key = r[1];
+      if (req.method === "GET") return send(res, 200, { plan: fundPlans.get(key) || null });
+      const plan = mockFundPlan(body);
+      fundPlans.set(key, plan); return send(res, 200, { plan });
+    }
+    if ((r = m(/^\/v1\/trips\/([^/]+)\/fund-plan\/check-in$/))) {
+      const stored = fundPlans.get(r[1]); if (!stored) return problem(res, 404, "NOT_FOUND", "Not found", "Savings plan not found");
+      const actual = Number(body.actualSaved); const planned = stored.plan.schedule.saved;
+      const status = actual > planned + 1 ? "ahead" : actual < planned - 1 ? "behind" : "on_track";
+      const check = { planned, actual, difference: actual - planned, status, remainingGap: Math.max(0, stored.total - actual), adjusted: null, flags: [], label: "estimate" };
+      return send(res, 200, { plan: stored, check });
+    }
     if ((r = m(/^\/v1\/trips\/([^/]+)\/events$/))) return send(res, 200, { events: db.events.filter((e) => e.trip_id === r[1]) });
     if ((r = m(/^\/v1\/trips\/([^/]+)\/messages$/))) {
       if (req.method === "GET") return send(res, 200, { messages: [], agentAvailable });

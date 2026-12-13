@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLoad } from "./useLoad.js";
 import { Banner, Chip, Icon, Loading, errText } from "./ui.jsx";
 
-const TOOL_NAMES = { search_flights: "Searched flights", search_hotels: "Searched hotels", propose_item: "Proposed an item", get_traveller_profile: "Read preferences" };
+const TOOL_NAMES = { search_flights: "Searched flights", search_hotels: "Searched hotels", propose_item: "Proposed an item", get_traveller_profile: "Read preferences", plan_travel_fund: "Planned a trip budget" };
 
 export function ChatPanel({ api, trip, onChanged }) {
   const { data, loading, reload } = useLoad(() => api.messages(trip.id), [api, trip.id]);

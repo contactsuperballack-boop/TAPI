@@ -1,1 +1,0 @@
-import{b as o,c as n}from"./chunk-2UG6452F.js";var t=o(n(),1),r=(0,t.createContext)(null),a=()=>(0,t.useContext)(r),l={traveller:"Traveller",agent:"Agent",admin:"Admin"},s=e=>!!e&&(e.role==="agent"||e.role==="admin"),i=e=>!!e&&e.role==="traveller",x=e=>!!e&&e.type==="session"&&s(e),c=e=>!!e&&e.role==="admin";export{r as a,a as b,l as c,s as d,i as e,x as f,c as g};

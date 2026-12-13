@@ -514,3 +514,10 @@ h1 { letter-spacing: -.035em; font-weight: 700; } h2 { letter-spacing: -.015em; 
 
 .tabbar { z-index: 40; }
 .sheet-back { z-index: 60; }
+
+/* Travel fund planner */
+.fund-table { width: 100%; border-collapse: collapse; }
+.fund-table td, .fund-table th { padding: 6px 4px; border-bottom: 1px solid var(--line, #e5e5e5); text-align: left; vertical-align: top; }
+.fund-table .num { text-align: right; white-space: nowrap; }
+.plain-list { margin: 0; padding-left: 1.2em; }
+.plain-list li { margin: 4px 0; }

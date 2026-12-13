@@ -41,6 +41,7 @@ const { isUuid } = require("../domain/ids");
 const { syncTripItemForBooking } = require("../services/tripBookingSync");
 
 const router = express.Router();
+router.use("/:tripId/fund-plan", require("./fundPlan.routes")); // saved Travel Fund plan; same auth, limits and audit as every trip route
 const bad = (detail) => new ApiError("VALIDATION_ERROR", 400, "Invalid request", detail);
 
 // Move the trip forward through planning -> approval -> booking as the user acts; never backwards, never out of a terminal state.
