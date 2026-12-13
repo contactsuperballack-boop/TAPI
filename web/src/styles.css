@@ -521,3 +521,9 @@ h1 { letter-spacing: -.035em; font-weight: 700; } h2 { letter-spacing: -.015em; 
 .fund-table .num { text-align: right; white-space: nowrap; }
 .plain-list { margin: 0; padding-left: 1.2em; }
 .plain-list li { margin: 4px 0; }
+
+/* Trip tabs: wrap instead of scrolling sideways, so no section is hidden off-screen on phones. */
+@media (max-width: 520px) {
+  .tabs { flex-wrap: wrap; overflow-x: visible; }
+  .tabs button { flex: 1 1 30%; padding-inline: 6px; }
+}
