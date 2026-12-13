@@ -122,7 +122,10 @@ test("outbox: claims are leased (no double delivery), concurrent claimers never 
   const [a, c] = await Promise.all([Outbox.claimBatch(3), Outbox.claimBatch(3)]);
   const ids = [...a, ...c].map((r) => r.id);
   expect(new Set(ids).size).toBe(ids.length); // disjoint
-  expect((await Outbox.claimBatch(10)).filter((r) => r.booking_id === b.id).length).toBeLessThanOrEqual(0); // all leased
+  // A booking can carry its own outbox rows besides the six above, so the claim size alone no longer leaves nothing behind.
+  // The lease guarantee is that rows already claimed are never handed out again.
+  const again = (await Outbox.claimBatch(100)).map((r) => r.id);
+  expect(again.filter((id) => ids.includes(id))).toEqual([]);
   await Outbox.markDelivered(ids[0]);
   await Outbox.scheduleRetry(ids[1], 600000, "boom");
   const rows = (await db.query("SELECT * FROM booking_outbox WHERE id = ANY($1)", [[ids[0], ids[1]]])).rows;

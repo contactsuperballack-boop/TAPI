@@ -75,3 +75,15 @@ test("sandbox booking poll, answer and stop use documented endpoints", async () 
   assert.deepEqual(calls[1].body, { round: 1, skip: true });
   assert.equal(calls[2].path, "/developers/api/v1/sandbox/flights/bookings/sb_booking_1/stop");
 });
+
+test("production poll falls back to the polled reference as the supplier search id, and booking without one is a clear 409", async () => {
+  const adapter = new LetsFGAdapter({ authMode: "developer", apiKey: "k", environment: "production" });
+  adapter.client.request = async () => ({ status: "completed", offers: [{ offer_id: "o1", airline: "BA", price: 500, currency: "USD" }] });
+  const polled = await adapter.pollSearch("sup_search_9");
+  assert.equal(polled.offers[0].supplierSearchId, "sup_search_9");
+  adapter.client.request = async () => ({ status: "completed", search_id: "from_body", offers: [{ offer_id: "o1", airline: "BA", price: 500, currency: "USD" }] });
+  assert.equal((await adapter.pollSearch("sup_search_9")).offers[0].supplierSearchId, "from_body");
+  let called = false; adapter.client.request = async () => { called = true; return {}; };
+  await assert.rejects(adapter.book("o1", [], { email: "a@b.co" }, {}), (e) => e.status === 409 && e.code === "OFFER_NEEDS_NEW_SEARCH");
+  assert.equal(called, false, "nothing is sent to the supplier");
+});

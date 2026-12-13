@@ -89,7 +89,8 @@ class LetsFGAdapter extends FlightSupplier {
     const data = await this.client.request("GET", this.client.developerPath(`flights/results/${encodeURIComponent(supplierSearchRef)}`));
     const status = data.status === "complete" || data.status === "completed" ? "completed"
       : data.status === "error" || data.status === "failed" ? "failed" : "processing";
-    return { status, offers: (data.offers || []).map((offer) => normalizeOffer(offer, data.search_id)) };
+    // The reference we polled with IS the supplier's search id, so it covers a results body that does not repeat it.
+    return { status, offers: (data.offers || []).map((offer) => normalizeOffer(offer, data.search_id || supplierSearchRef)) };
   }
 
   async getOffer(supplierOfferRef) {
@@ -107,7 +108,8 @@ class LetsFGAdapter extends FlightSupplier {
 
   async book(supplierOfferRef, passengers, contact, offerContext = {}) {
     if (!offerContext.supplierSearchId) {
-      throw new Error("LetsFG flight booking requires the original supplier search_id.");
+      // Nothing was sent to the supplier, so this is a definitive 409 (booking "failed"), not an ambiguous 500.
+      throw Errors.OfferNeedsNewSearch("This offer has no supplier search reference, so it cannot be booked. Search again and pick the offer from the new results.");
     }
     const payload = {
       search_id: offerContext.supplierSearchId,

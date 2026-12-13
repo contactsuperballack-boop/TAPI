@@ -51,6 +51,7 @@ test("approving with fulfilment=agent_assisted queues a request, lengthens the a
   const book = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/book`).set(bearer(agent.token)).set("Idempotency-Key", "k1").send({ approvalId: ap.approvalId });
   expect(book.status).toBe(409); expect(book.body.code).toBe("HANDLED_BY_AGENT");
   const q = await request(app).get("/v1/fulfilment").set(bearer(agent.token));
+  expect({ status: q.status, code: q.body.code }).toEqual({ status: 200, code: undefined });
   expect(q.body.requests.some((r) => r.id === ap.requestId && r.travellerNote === "Window seat please")).toBe(true);
 });
 
@@ -154,6 +155,8 @@ test("direct travellers (house agency): cannot reach the queue; see their reques
 test("tenant isolation: another agency's agent cannot see, claim or reveal this request", async () => {
   const a = await agentFor(A, "iso-a@acme.test"), b = await agentFor(B, "iso-b@other.test");
   const { ap } = await requested(a);
-  expect((await request(app).get("/v1/fulfilment").set(bearer(b.token))).body.requests).toHaveLength(0);
+  const bList = await request(app).get("/v1/fulfilment").set(bearer(b.token));
+  expect({ status: bList.status, code: bList.body.code }).toEqual({ status: 200, code: undefined });
+  expect(bList.body.requests).toHaveLength(0);
   for (const [m, u] of [["get", ""], ["post", "/claim"], ["post", "/reveal"], ["post", "/complete"]]) expect((await request(app)[m](`/v1/fulfilment/${ap.requestId}${u}`).set(bearer(b.token)).send({})).status).toBe(404);
 });
