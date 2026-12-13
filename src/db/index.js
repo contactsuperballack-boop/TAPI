@@ -13,33 +13,23 @@ const { Pool, types } = require("pg");
 // with a proper decimal library instead of parseFloat.
 types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
 
+const { createDatabase } = require("./tenantContext");
+
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// Row-level security (migration 039): requests run as the restricted role when RLS_MODE=enforce. See ./tenantContext.js.
+const rlsMode = process.env.RLS_MODE === "enforce" ? "enforce" : "off";
+const appPool = rlsMode === "enforce" && process.env.DATABASE_URL_APP ? new Pool({ connectionString: process.env.DATABASE_URL_APP }) : null;
+if (rlsMode === "enforce" && !appPool) throw new Error("RLS_MODE=enforce needs DATABASE_URL_APP (the restricted tapi_app connection).");
+const database = createDatabase({ ownerPool: pool, appPool, mode: rlsMode });
 
-/**
- * Runs fn inside a BEGIN/COMMIT transaction, passing a client whose .query
- * has the same (text, params) signature as the module-level query() below.
- * Rolls back on any thrown error. Used where "Internal order state changes
- * must be transactional where possible" (Master Spec §12) — e.g. marking a
- * payment captured and the order paid must not be two independent writes
- * that could partially succeed.
- */
-async function withTransaction(fn) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await fn({ query: (text, params) => client.query(text, params) });
-    await client.query("COMMIT");
-    return result;
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
+// query() and withTransaction() are tenant-aware (see ./tenantContext.js): same call shape as before.
+// withTransaction(fn): BEGIN/COMMIT around fn, ROLLBACK on error, for state changes that must not partly succeed.
 module.exports = {
-  query: (text, params) => pool.query(text, params),
-  withTransaction,
+  query: database.query,
+  withTransaction: database.withTransaction,
+  runWithTenant: database.runWithTenant,
+  currentTenant: database.currentTenant,
+  rlsMode,
   pool,
+  appPool,
 };

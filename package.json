@@ -20,7 +20,20 @@
     "outbox:dispatch": "node src/scripts/dispatchOutbox.js",
     "check:syntax": "node scripts/check-syntax.js",
     "ci": "npm run check:syntax && npm run test:unit",
-    "settle:sweep": "node src/scripts/settleSweep.js"
+    "settle:sweep": "node src/scripts/settleSweep.js",
+    "whatsapp:inbox": "node src/scripts/processWhatsAppInbox.js",
+    "whatsapp:messages": "node src/scripts/processWhatsAppMessages.js",
+    "letsfg:register-oauth": "node scripts/letsfg-register-oauth-client.js",
+    "duffel:webhooks": "node src/scripts/processDuffelWebhookInbox.js",
+    "prepayment:recover": "node src/scripts/recoverPrepayments.js",
+    "security:check": "node scripts/security-check.js",
+    "retention": "node src/scripts/runRetention.js",
+    "auth:unlock": "node src/scripts/unlockAccount.js",
+    "pentest:probe": "node scripts/pentest-probe.js",
+    "deps:check": "node scripts/dependency-check.js",
+    "security:history": "node scripts/security-check.js --history",
+    "hooks:install": "mkdir -p .git/hooks && cp scripts/hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit",
+    "idor:probe": "node scripts/idor-probe.js"
   },
   "devDependencies": {
     "jest": "^29.7.0",

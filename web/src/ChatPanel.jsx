@@ -24,6 +24,7 @@ export function ChatPanel({ api, trip, onChanged }) {
   return (
     <div className="stack">
       {!available && <Banner tone="info">The AI assistant is not switched on for this deployment yet. You can still search under <strong>Find</strong>, add offers, and approve and book them yourself.</Banner>}
+      {available && <Banner tone="warn">This assistant uses Google Gemini on the Free tier. Google may use submitted prompts to improve its products. Do not enter passport, contact, payment or other sensitive personal details. Use the assistant only after reviewing TAPI's privacy notice.</Banner>}
       <div className="chat" role="log" aria-live="polite" aria-label="Conversation">
         {msgs.length === 0 && !pending && <div className="empty"><h2>Ask for help planning</h2>Try: “Find me a direct flight and a 4-star hotel near the conference.” The assistant can search and propose. It cannot book or pay.</div>}
         {msgs.map((m) => <div key={m.id} className={`bubble ${m.role}`}>{m.content}</div>)}

@@ -7,6 +7,11 @@
 // reversed for TAPI Agent: travellers can sign up directly (into the built-in house agency) and agency staff
 // sign in with email. The tenant rule is unchanged: every request resolves to exactly ONE agencyId, taken
 // from the verified credential, never from client input.
+// Runs the rest of the request inside the tenant context used by row-level security (db/tenantContext.js).
+// Tolerates a stubbed db module (unit tests) that has no runWithTenant.
+const inTenant = (db, agencyId, next) => (typeof db.runWithTenant === "function" ? db.runWithTenant(agencyId, () => next()) : next());
+const { redactString } = require("../utils/redact");
+const db = require("../db");
 const { ApiKeys, hashKey } = require("../services/apiKeys");
 const { Errors } = require("../domain/errors");
 const { logAuthFailure } = require("./auditLog");
@@ -38,7 +43,7 @@ async function authenticate(req, res, next) {
       }
       req.principal = principal;
       req.tenant = { agencyId: principal.agencyId, apiClientId: principal.actor, userId: principal.userId };
-      return next();
+      return inTenant(db, req.tenant.agencyId, next);
     }
 
     if (token.startsWith("svc_")) {
@@ -50,7 +55,7 @@ async function authenticate(req, res, next) {
       const actor = `service:${String(req.header("X-Actor") || "agent").slice(0, 80)}`;
       req.principal = { type: "service", role: "admin", agencyId, actor };
       req.tenant = { agencyId, apiClientId: actor };
-      return next();
+      return inTenant(db, req.tenant.agencyId, next);
     }
 
     const client = await ApiKeys.findByHash(hashKey(token));
@@ -73,9 +78,9 @@ async function authenticate(req, res, next) {
     req.principal = { type: "api_key", role: "admin", agencyId: client.agency_id, actor: client.id };
 
     // Throttled write (see ApiKeys.touchLastUsed) — don't block the request on it.
-    ApiKeys.touchLastUsed(client.id).catch((err) => console.error("[auth] touchLastUsed failed:", err.message));
+    ApiKeys.touchLastUsed(client.id).catch((err) => console.error("[auth] touchLastUsed failed:", redactString(err.message))); // ok-to-log: redacted message only
 
-    next();
+    inTenant(db, req.tenant.agencyId, next);
   } catch (err) {
     next(err);
   }

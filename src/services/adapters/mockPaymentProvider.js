@@ -1,14 +1,13 @@
 // Mock payment provider — for development and testing ONLY. Does not move
 // real money. Exists so the order/payment state machine, webhook handling,
 // and idempotency logic can be built and tested before a real provider
-// (Paystack, Flutterwave, Stripe, etc.) is chosen — that choice is still
-// open (see paymentProvider.interface.js header).
+// (Paystack) is enabled in a configured test/pilot environment. The mock
+// remains the default for local unit tests and never moves real money.
 //
 // Webhook signature scheme here is a simple HMAC-SHA256 over the raw body
-// using a shared secret — this is NOT any real provider's actual scheme
-// (Paystack/Flutterwave/Stripe all differ). Swap this file for a real
-// adapter once the Decision Gate resolves; the interface contract stays
-// the same so routes/orders.routes.js and routes/payments.routes.js don't change.
+// using a shared secret — this is NOT Paystack's actual scheme. The real
+// Paystack adapter implements its own signature and API contract while this
+// mock remains available for isolated local development and tests.
 const crypto = require("crypto");
 const { PaymentProvider } = require("../paymentProvider.interface");
 

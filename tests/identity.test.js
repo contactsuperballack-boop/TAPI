@@ -69,7 +69,10 @@ test("sign-up with an existing email answers the same and creates nothing; wrong
   const a = await request(app).post("/v1/account/login").send({ email: "dup@example.com", password: "wrong-password-1" });
   const b = await request(app).post("/v1/account/login").send({ email: "nobody@example.com", password: "wrong-password-1" });
   expect(a.status).toBe(401); expect(b.status).toBe(401);
-  expect(a.body).toEqual(b.body);
+  // Non-enumeration: a wrong password and an unknown account must be indistinguishable. Error bodies legitimately carry a
+  // per-request correlationId and timestamp, so compare everything except those.
+  const strip = ({ correlationId, timestamp, ...rest }) => rest;
+  expect(strip(a.body)).toEqual(strip(b.body));
 });
 
 test("a traveller session can plan and see only their own trips; another traveller gets 404", async () => {
@@ -107,15 +110,20 @@ test("unverified travellers can plan but cannot approve; verified travellers can
   expect(row.approved_by_user_id).toBe(t.principal.userId); expect(row.approved_by_role).toBe("traveller"); expect(row.consent_attested).toBe(false);
 });
 
-test("agency self-booking policy: when off, a traveller cannot approve and is told their agent will book", async () => {
+test("agency self-booking policy: when off, a traveller cannot self-book; asking nothing routes to their agent, asking for automated is refused", async () => {
   const t = await signupAndLogin("policy@example.com");
   await db.query(`UPDATE agencies SET traveller_self_booking=false WHERE kind='house'`);
   try {
     const trip = (await request(app).post("/v1/trips").set(bearer(t.token)).send({ title: "T" })).body;
     const offerId = await seedOffer(t.principal.agencyId);
     const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(t.token)).send({ kind: "flight", offerId })).body;
-    const r = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD" });
-    expect(r.status).toBe(403); expect(r.body.code).toBe("SELF_BOOKING_DISABLED");
+    const approve = (extra) => request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD", ...extra });
+    // Explicitly choosing the automated (self-booking) route is refused.
+    const refused = await approve({ fulfilment: "automated" });
+    expect(refused.status).toBe(403); expect(refused.body.code).toBe("SELF_BOOKING_DISABLED");
+    // Asking nothing: the traveller is told their agent will book (by design, see domain/fulfilment.resolveMode), not blocked.
+    const routed = await approve({});
+    expect(routed.status).toBe(201); expect(routed.body.fulfilment).toBe("agent_assisted"); expect(routed.body.requestId).toBeTruthy();
   } finally { await db.query(`UPDATE agencies SET traveller_self_booking=true WHERE kind='house'`); }
 });
 

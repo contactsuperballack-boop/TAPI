@@ -6,6 +6,7 @@
 // Internal calls back into TAPI's own API use a server-only service credential, never the caller's token, so
 // a traveller's session can never reach the raw booking endpoints.
 const express = require("express");
+const { rejectUnknown } = require("../middleware/bodyGuard");
 const { Errors, ApiError } = require("../domain/errors");
 const { Trips } = require("../repositories/trips");
 const { TripApprovals } = require("../repositories/tripApprovals");
@@ -13,10 +14,13 @@ const { buildApproval } = require("../domain/approval");
 const { mapBookingStatusToItemStatus, deriveTripState, assertValidTripTransition, pathForward } = require("../domain/tripStateMachine");
 const { canAccessTrip, checkApprover, isTraveller } = require("../domain/access");
 const { missingForBooking } = require("../domain/profile");
-const { Offers } = require("../repositories");
+const { Offers, FxQuotes, PrepaymentCheckouts } = require("../repositories");
+const { assertQuoteUsable } = require("../domain/fx");
+const { toMinor, fromMinor } = require("../domain/money");
 const { labelPrice } = require("../domain/priceProvenance");
-const { runAgentTurn } = require("../agent/agentLoop");
-const { TOOL_SPECS, createToolHandlers } = require("../agent/tools");
+const { runAgentTurn, SYSTEM_PROMPT } = require("../agent/agentLoop");
+const { redactFreeText } = require("../agent/piiBoundary");
+const { getToolSpecs, createToolHandlers, offersFromToolMessages, describePriorOffers } = require("../agent/tools");
 const { getModel } = require("../agent/modelFactory");
 const F = require("../domain/fulfilment");
 const { Fulfilment } = require("../repositories/fulfilment");
@@ -29,6 +33,12 @@ const { createNotifier } = require("../services/notify");
 const { getMailer } = require("../services/mailer");
 const { requireIdempotencyKey } = require("../middleware/idempotency");
 const { requireRole } = require("../middleware/auth");
+const { requiresPrepayment, paymentWindowMinutes } = require("../domain/prepayment");
+const { getPaymentProvider } = require("../services/paymentProviderRegistry");
+const { TripDocuments } = require("../repositories/tripDocuments");
+const { validateUpload, publicDocument } = require("../domain/tripDocuments");
+const { isUuid } = require("../domain/ids");
+const { syncTripItemForBooking } = require("../services/tripBookingSync");
 
 const router = express.Router();
 const bad = (detail) => new ApiError("VALIDATION_ERROR", 400, "Invalid request", detail);
@@ -65,7 +75,7 @@ function requireApprover(req, trip, extra) {
   return v;
 }
 
-router.post("/", async (req, res, next) => {
+router.post("/", rejectUnknown(["title", "origin", "destination", "startDate", "endDate", "budget", "currency", "travelerId", "brief"]), async (req, res, next) => {
   try {
     const agencyId = req.tenant.agencyId;
     const { title, origin, destination, startDate, endDate, budget, currency, travelerId, brief } = req.body || {};
@@ -88,12 +98,14 @@ router.get("/", async (req, res, next) => {
 
 router.get("/:tripId", async (req, res, next) => {
   try {
+    res.set("Cache-Control", "private, no-store");
     const trip = await loadTrip(req);
-    res.json({ ...trip, items: await Trips.listItems(trip.id, req.tenant.agencyId) });
+    const items = await Trips.listItems(trip.id, req.tenant.agencyId);
+    res.json({ ...trip, items: items.map((item) => ({ ...item, requires_prepayment: requiresPrepayment(item.supplier_code) })) });
   } catch (err) { next(err); }
 });
 
-router.patch("/:tripId", async (req, res, next) => {
+router.patch("/:tripId", rejectUnknown(["title", "travelerId"]), async (req, res, next) => {
   try {
     const agencyId = req.tenant.agencyId;
     const trip = await loadTrip(req);
@@ -117,9 +129,56 @@ router.get("/:tripId/events", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Private traveller documents. Staff upload the PDF they received from the supplier portal;
+// TAPI does not claim direct supplier document retrieval until a supplier capability is verified.
+router.get("/:tripId/documents", async (req, res, next) => {
+  try {
+    const trip = await loadTrip(req);
+    res.set("Cache-Control", "private, no-store");
+    res.json({ documents: (await TripDocuments.list(trip.id, req.tenant.agencyId)).map(publicDocument) });
+  } catch (err) { next(err); }
+});
+
+router.post("/:tripId/items/:itemId/documents", requireRole("admin", "agent"), express.raw({ type: "application/pdf", limit: "5mb" }), async (req, res, next) => {
+  try {
+    const trip = await loadTrip(req);
+    if (!isUuid(req.params.itemId)) throw Errors.NotFound("Trip item");
+    const item = await Trips.getItem(req.params.itemId, trip.id, req.tenant.agencyId);
+    if (!item) throw Errors.NotFound("Trip item");
+    let originalName = req.header("X-File-Name") || "document.pdf";
+    try { originalName = decodeURIComponent(originalName); } catch (_) { throw bad("File name encoding is invalid."); }
+    const checked = validateUpload({ item, fileName: originalName, contentType: req.header("Content-Type"), buffer: req.body, kind: req.header("X-Document-Kind") });
+    if (checked.error) throw bad(checked.error);
+    const row = await TripDocuments.create({ agencyId: req.tenant.agencyId, tripId: trip.id, itemId: item.id, uploadedBy: req.principal.userId, document: checked.value });
+    if (!row) return res.status(409).json({ code: "DOCUMENT_ALREADY_EXISTS", title: "Document already uploaded", detail: "This exact PDF is already attached to this trip item." });
+    await Trips.event(trip.agency_id, trip.id, "trip_document_added", { itemId: item.id, documentId: row.id, kind: row.kind, fileName: row.file_name });
+    const party = await Trips.bookingParties(trip, { withPassport: false });
+    if (party && party.email) createNotifier({ getMailer: () => getMailer(), baseUrl: process.env.PUBLIC_APP_URL || `http://localhost:${process.env.PORT || 3000}` })
+      .documentAvailable({ to: party.email, tripTitle: trip.title, tripId: trip.id, itemKind: item.kind, documentKind: row.kind, fileName: row.file_name });
+    res.status(201).json({ document: publicDocument(row) });
+  } catch (err) { next(err); }
+});
+
+router.get("/:tripId/documents/:documentId/download", async (req, res, next) => {
+  try {
+    const trip = await loadTrip(req);
+    if (!isUuid(req.params.documentId)) throw Errors.NotFound("Document");
+    const document = await TripDocuments.get(req.params.documentId, trip.id, req.tenant.agencyId);
+    if (!document) throw Errors.NotFound("Document");
+    res.set({
+      "Content-Type": "application/pdf",
+      "Content-Length": String(document.byte_size),
+      "Content-Disposition": `attachment; filename="${document.file_name.replace(/[\"\r\n]/g, "_")}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.send(document.content);
+  } catch (err) { next(err); }
+});
+
 // Add an offer the user picked from a search. Price and currency come from the offer row TAPI stored for THIS
 // agency, never from the request body.
-router.post("/:tripId/items", async (req, res, next) => {
+router.post("/:tripId/items", rejectUnknown(["kind", "offerId"]), async (req, res, next) => {
   try {
     const agencyId = req.tenant.agencyId;
     const { kind, offerId } = req.body || {};
@@ -145,7 +204,7 @@ router.post("/:tripId/items", async (req, res, next) => {
 router.post("/:tripId/items/:itemId/approve", async (req, res, next) => {
   try {
     const agencyId = req.tenant.agencyId;
-    const { confirm, acknowledgedPrice, currency, toleranceBps, clientConsent, fulfilment, travellerNote } = req.body || {};
+    const { confirm, acknowledgedPrice, currency, toleranceBps, clientConsent, fulfilment, travellerNote, fxQuoteId, acknowledgedCustomerTotal, customerCurrency } = req.body || {};
     if (confirm !== true) throw bad("confirm must be true");
     const trip = await loadTrip(req);
     const resolved = F.resolveMode({ requested: fulfilment, principal: req.principal, agencySelfBooking: req.principal.travellerSelfBooking !== false });
@@ -162,10 +221,51 @@ router.post("/:tripId/items/:itemId/approve", async (req, res, next) => {
     if (Number(acknowledgedPrice) !== Number(item.quoted_price) || currency !== item.currency) {
       throw new ApiError("PRICE_MISMATCH", 409, "Price mismatch", "acknowledgedPrice/currency do not match the quoted price. Re-fetch the trip and show the current price.");
     }
-    const a = buildApproval({ agencyId, tripId: item.trip_id, tripItemId: item.id, offerId: item.offer_id, price: item.quoted_price, currency: item.currency, toleranceBps: toleranceBps || 0, ttlMinutes: F.approvalTtlMinutes(mode) });
-    a.approvedByUserId = req.principal.userId || null; a.approvedByRole = who.role; a.consentAttested = who.consentAttested;
     await TripApprovals.expireStale(item.id, agencyId);
-    const row = await TripApprovals.create(a);
+    if (await TripApprovals.getActiveForItem(item.id, agencyId)) {
+      throw new ApiError("ALREADY_APPROVED", 409, "Already approved", "This item already has an active approval.");
+    }
+    let fxBinding = null;
+    if (item.currency !== "NGN") {
+      if (!fxQuoteId) throw new ApiError("FX_QUOTE_REQUIRED", 400, "NGN price quote required", "Generate a current NGN FX quote for this exact supplier offer before asking the traveller to approve it.");
+      const q = await FxQuotes.get(fxQuoteId, agencyId);
+      if (!q) throw Errors.NotFound("FX quote");
+      try { assertQuoteUsable(q, { baseCurrency: item.currency, quoteCurrency: "NGN" }); }
+      catch (e) { throw new ApiError(e.code || "FX_QUOTE_INVALID", 409, "FX quote unavailable", e.detail || e.message); }
+      const supplierMinor = toMinor(item.quoted_price, item.currency);
+      if (q.supplier_offer_id !== item.offer_id || Number(q.base_amount_minor) !== supplierMinor || !Number.isSafeInteger(Number(q.quote_amount_minor))) {
+        throw new ApiError("FX_QUOTE_MISMATCH", 409, "FX quote mismatch", "The FX quote is not bound to this exact supplier offer and amount. Generate a fresh quote.");
+      }
+      let customerAcknowledgement;
+      try { customerAcknowledgement = toMinor(acknowledgedCustomerTotal, "NGN"); }
+      catch (_) { throw new ApiError("CUSTOMER_PRICE_ACK_REQUIRED", 400, "Confirm the NGN total", "acknowledgedCustomerTotal must be the exact NGN total shown to the traveller."); }
+      if (customerCurrency !== "NGN" || customerAcknowledgement !== Number(q.quote_amount_minor)) {
+        throw new ApiError("CUSTOMER_PRICE_MISMATCH", 409, "Customer price mismatch", "The acknowledged NGN total does not match the locked FX quote, markup and service fee.");
+      }
+      // The repository atomically consumes this quote with approval creation;
+      // the approval then carries the immutable converted total after expiry.
+      fxBinding = { fxQuoteId: q.id, approvedCustomerTotalMinor: Number(q.quote_amount_minor), approvedCustomerCurrency: "NGN", approvedMarkupBps: Number(q.markup_bps || 0), approvedServiceFeeMinor: Number(q.service_fee_minor || 0) };
+    } else if (fxQuoteId) {
+      throw new ApiError("UNNECESSARY_FX_QUOTE", 400, "FX quote not needed", "This offer is already priced in NGN. Approve its NGN price directly.");
+    } else {
+      // Bind the exact NGN amount shown to the traveller to the approval as well.
+      // Pay-first checkout must never reconstruct a customer amount from a later price/markup config.
+      fxBinding = {
+        approvedCustomerTotalMinor: toMinor(item.quoted_price, "NGN"),
+        approvedCustomerCurrency: "NGN",
+        approvedMarkupBps: 0,
+        approvedServiceFeeMinor: 0,
+      };
+    }
+    const a = buildApproval({ agencyId, tripId: item.trip_id, tripItemId: item.id, offerId: item.offer_id, price: item.quoted_price, currency: item.currency, toleranceBps: toleranceBps || 0, ttlMinutes: F.approvalTtlMinutes(mode) });
+    Object.assign(a, fxBinding || {});
+    a.approvedByUserId = req.principal.userId || null; a.approvedByRole = who.role; a.consentAttested = who.consentAttested;
+    let row;
+    try { row = await TripApprovals.create(a); }
+    catch (e) {
+      if (e.code === "FX_QUOTE_UNAVAILABLE") throw new ApiError("FX_QUOTE_CONSUMED", 409, "FX quote unavailable", "This FX quote expired or was already used. Generate a new quote.");
+      throw e;
+    }
     let requestId = null;
     if (mode === "agent_assisted") {
       requestId = (await Fulfilment.createWithItem({ agencyId, tripId: trip.id, itemId: item.id, approvalId: row.id, requestedByUserId: req.principal.userId, requestedByRole: who.role,
@@ -176,10 +276,82 @@ router.post("/:tripId/items/:itemId/approve", async (req, res, next) => {
       await Trips.setItemStatus(item.id, agencyId, "approved");
       await advanceTrip(trip, "awaiting_approval");
     }
-    await Trips.event(agencyId, trip.id, mode === "agent_assisted" ? "agent_requested" : "item_approved", { itemId: item.id, approvalId: row.id, requestId, price: item.quoted_price, currency: item.currency, by: req.principal.actor, role: who.role, consentAttested: who.consentAttested, forced: resolved.forced });
-    res.status(201).json({ approvalId: row.id, expiresAt: row.expires_at, fulfilment: mode, requestId });
+    await Trips.event(agencyId, trip.id, mode === "agent_assisted" ? "agent_requested" : "item_approved", { itemId: item.id, approvalId: row.id, requestId, price: item.quoted_price, currency: item.currency, ...(fxBinding ? { fxQuoteId: fxBinding.fxQuoteId, approvedCustomerTotalMinor: fxBinding.approvedCustomerTotalMinor, approvedCustomerCurrency: "NGN", approvedMarkupBps: fxBinding.approvedMarkupBps, approvedServiceFeeMinor: fxBinding.approvedServiceFeeMinor } : {}), by: req.principal.actor, role: who.role, consentAttested: who.consentAttested, forced: resolved.forced });
+    res.status(201).json({ approvalId: row.id, expiresAt: row.expires_at, fulfilment: mode, requestId, ...(fxBinding ? { fxQuoteId: fxBinding.fxQuoteId, customerTotal: fromMinor(fxBinding.approvedCustomerTotalMinor, "NGN"), customerCurrency: "NGN", markupBps: fxBinding.approvedMarkupBps, serviceFeeMinor: fxBinding.approvedServiceFeeMinor } : { customerTotal: item.quoted_price, customerCurrency: item.currency }) });
   } catch (err) {
     if (err && err.code === "23505") return next(new ApiError("ALREADY_APPROVED", 409, "Already approved", "This item already has an active approval."));
+    next(err);
+  }
+});
+
+// Prepayment checkout for suppliers that debit TAPI at booking time. Reservation + order + payment
+// are committed together; Paystack initialization is deliberately outside the DB transaction.
+router.post("/:tripId/items/:itemId/checkout", requireIdempotencyKey, async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    const agencyId = req.tenant.agencyId;
+    const trip = await loadTrip(req);
+    requireApprover(req, trip, { clientConsent: true });
+    const item = await Trips.getItem(req.params.itemId, trip.id, agencyId);
+    if (!item) throw Errors.NotFound("Trip item");
+    const approvalId = req.body && req.body.approvalId;
+    if (!approvalId) throw bad("approvalId is required");
+    const offer = await Offers.get(item.offer_id, agencyId);
+    if (!offer) throw Errors.NotFound("Offer");
+    if (item.kind !== "flight") throw new ApiError("PREPAYMENT_KIND_UNSUPPORTED", 409, "Pay-first booking unavailable", "The pay-first workflow currently supports flights only.");
+    if (!requiresPrepayment(offer.supplier_code)) {
+      throw new ApiError("PREPAYMENT_NOT_REQUIRED", 409, "Prepayment checkout is not enabled", "This supplier is not configured for the pay-first workflow.");
+    }
+    const party = await Trips.bookingParties(trip);
+    if (!trip.traveler_id || !party) throw bad("Choose a traveller for this trip before checkout.");
+    const missing = missingForBooking(item.kind, party);
+    if (missing.length) return res.status(400).json({ code: "PROFILE_INCOMPLETE", title: "Traveller details needed", detail: `Add ${missing.join(", ")} to the traveller's profile before checkout.`, missing });
+    if (!party.email) throw bad("A valid traveller email is required for Paystack checkout.");
+    let provider;
+    try { provider = getPaymentProvider(); }
+    catch (_) { throw new ApiError("PAYMENT_PROVIDER_UNAVAILABLE", 503, "Paystack unavailable", "Configure and enable Paystack before enabling pay-first suppliers."); }
+    if (provider.code !== "paystack") throw new ApiError("PAYMENT_PROVIDER_UNSUPPORTED", 503, "Paystack unavailable", "The pay-first checkout currently requires the Paystack payment provider.");
+
+    const checkout = await PrepaymentCheckouts.create({
+      agencyId, tripId: trip.id, tripItemId: item.id, approvalId, idempotencyKey: req.idempotencyKey,
+      paymentWindowMinutes: paymentWindowMinutes(),
+    });
+    if (checkout.payment_status === "captured" || ["captured", "booking_submitted", "ticketing_pending", "confirmed", "refund_pending", "refunded", "reconciliation_required"].includes(checkout.status)) {
+      return res.status(200).json({ checkoutId: checkout.id, bookingId: checkout.booking_id, orderId: checkout.order_id, paymentId: checkout.payment_id, status: checkout.status, paymentStatus: checkout.payment_status, bookingStatus: checkout.booking_status, paymentDueAt: checkout.payment_due_at, alreadyCreated: true });
+    }
+    if (checkout.payment_status === "failed" || ["failed", "expired"].includes(checkout.status)) {
+      return res.status(409).json({ code: "CHECKOUT_EXPIRED", title: "Payment checkout expired", detail: "This payment attempt is closed. Review the current offer and obtain a new approval before trying again." });
+    }
+    if (checkout.provider_ref && checkout.checkout_url) {
+      return res.status(200).json({ checkoutId: checkout.id, bookingId: checkout.booking_id, orderId: checkout.order_id, paymentId: checkout.payment_id, status: checkout.payment_status, checkoutUrl: checkout.checkout_url, paymentDueAt: checkout.payment_due_at, alreadyCreated: true });
+    }
+    if (checkout.provider_ref && !checkout.checkout_url) {
+      return res.status(202).json({ checkoutId: checkout.id, bookingId: checkout.booking_id, orderId: checkout.order_id, paymentId: checkout.payment_id, status: "initialization_reconciliation_required", providerRef: checkout.provider_ref, paymentDueAt: checkout.payment_due_at });
+    }
+    let providerCheckout;
+    try {
+      providerCheckout = await provider.createCheckout({
+        orderId: checkout.order_id, amount: Number(checkout.payment_amount), currency: "NGN",
+        idempotencyKey: `prepayment:${approvalId}`, customerEmail: party.email,
+        callbackUrl: process.env.PAYSTACK_CALLBACK_URL || `${String(process.env.PUBLIC_APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, "")}/#/trips/${trip.id}`,
+      });
+    } catch (providerError) {
+      if (providerError.providerRef) {
+        await PrepaymentCheckouts.updateProviderCheckout(checkout.payment_id, { providerRef: providerError.providerRef, checkoutUrl: null });
+        return res.status(202).json({ checkoutId: checkout.id, bookingId: checkout.booking_id, orderId: checkout.order_id, paymentId: checkout.payment_id, status: "initialization_reconciliation_required", providerRef: providerError.providerRef, paymentDueAt: checkout.payment_due_at });
+      }
+      throw new ApiError("PAYMENT_INITIALIZATION_FAILED", 503, "Payment checkout unavailable", "Your booking has been reserved temporarily. Retry this same checkout request; do not create a second payment.");
+    }
+    const updatedPayment = await PrepaymentCheckouts.updateProviderCheckout(checkout.payment_id, providerCheckout);
+    if (!updatedPayment) throw new ApiError("PAYMENT_STATE_CHANGED", 409, "Payment state changed", "Refresh the trip before continuing.");
+    await Trips.event(agencyId, trip.id, "prepayment_checkout_created", { itemId: item.id, approvalId, checkoutId: checkout.id, bookingId: checkout.booking_id, paymentId: checkout.payment_id, amountMinor: checkout.amount_minor, currency: "NGN" });
+    return res.status(201).json({ checkoutId: checkout.id, bookingId: checkout.booking_id, orderId: checkout.order_id, paymentId: checkout.payment_id, status: "pending", amount: updatedPayment.amount, currency: "NGN", checkoutUrl: updatedPayment.checkout_url, paymentDueAt: checkout.payment_due_at });
+  } catch (err) {
+    if (err && err.code === "23505") return next(new ApiError("OFFER_ALREADY_RESERVED", 409, "Offer already reserved", "Another booking has reserved this offer. Search again for current availability."));
+    if (err && ["APPROVAL_NOT_FOUND", "APPROVAL_EXPIRED", "TRAVELLER_REQUIRED", "PREPAYMENT_KIND_UNSUPPORTED", "OFFER_REVALIDATION_REQUIRED", "OFFER_EXPIRED", "NGN_CUSTOMER_APPROVAL_REQUIRED", "ITEM_NOT_APPROVED", "IDEMPOTENCY_KEY_REUSED"].includes(err.code)) {
+      const status = err.code === "APPROVAL_NOT_FOUND" ? 404 : err.code === "IDEMPOTENCY_KEY_REUSED" ? 422 : 409;
+      return next(new ApiError(err.code, status, "Checkout could not be started", err.message));
+    }
     next(err);
   }
 });
@@ -198,6 +370,10 @@ router.post("/:tripId/items/:itemId/book", requireIdempotencyKey, async (req, re
     }
     const approval = await TripApprovals.get(approvalId, agencyId);
     if (!approval || approval.trip_item_id !== item.id) throw Errors.NotFound("Approval");
+    const selectedOffer = await Offers.get(item.offer_id, agencyId);
+    if (selectedOffer && requiresPrepayment(selectedOffer.supplier_code)) {
+      throw new ApiError("PAYMENT_REQUIRED", 409, "Payment required before booking", "Complete the prepayment checkout for this approval. The supplier booking will be submitted only after verified payment capture.");
+    }
     const party = await Trips.bookingParties(trip);
     if (!trip.traveler_id || !party) throw bad("Choose a traveller for this trip before booking.");
     // Check completeness BEFORE the executor, which consumes the (single-use) approval.
@@ -247,10 +423,12 @@ router.post("/:tripId/items/:itemId/book", requireIdempotencyKey, async (req, re
       return res.status(409).json({ code: result.reason, title: "Booking not started", detail: "No booking was made and nothing was charged.", ...(result.livePrice ? { livePrice: result.livePrice, approvedPrice: result.approvedPrice } : {}) });
     }
     const bookingId = result.booking.bookingId || result.booking.id;
-    await Trips.setItemStatus(item.id, agencyId, mapBookingStatusToItemStatus(result.booking.status), bookingId);
+    const itemStatus = mapBookingStatusToItemStatus(result.booking.status);
+    const confirmationRef = result.booking.supplierReference || result.booking.supplier_reference || result.booking.confirmationNumber || null;
     if (result.livePrice != null) await Trips.confirmPrice(item.id, agencyId, result.livePrice);
     await advanceTrip(trip, "booking");
     await Trips.event(agencyId, trip.id, "booking_started", { itemId: item.id, bookingId, status: result.booking.status, by: req.principal.actor });
+    await syncTripItemForBooking({ id: bookingId, agency_id: agencyId, status: result.booking.status, supplier_reference: confirmationRef, supplierReference: confirmationRef }, { trip, item });
     res.status(202).json({ bookingId, status: result.booking.status });
   } catch (err) { next(err); }
 });
@@ -308,7 +486,8 @@ router.post("/:tripId/items/:itemId/refresh", async (req, res, next) => {
     if (!item.booking_id) throw bad("item has no booking yet");
     const booking = await internalTapi(req).getBooking(item.kind, item.booking_id);
     const status = mapBookingStatusToItemStatus(booking.status);
-    await Trips.setItemStatus(item.id, agencyId, status);
+    const confirmationRef = booking.supplierReference || booking.supplier_reference || booking.confirmationNumber || null;
+    await syncTripItemForBooking({ id: item.booking_id, agency_id: agencyId, status: booking.status, supplier_reference: confirmationRef, supplierReference: confirmationRef, confirmationNumber: confirmationRef }, { trip, item });
     const items = await Trips.listItems(trip.id, agencyId);
     const next_ = deriveTripState(items);
     if (next_ && next_ !== trip.status) { try { assertValidTripTransition(trip.status, next_); await Trips.setStatus(trip.id, agencyId, next_); } catch (_) { /* illegal jump: leave as is */ } }
@@ -319,27 +498,59 @@ router.post("/:tripId/items/:itemId/refresh", async (req, res, next) => {
 router.get("/:tripId/messages", async (req, res, next) => {
   try {
     const trip = await loadTrip(req);
-    res.json({ messages: await Trips.messages(trip.id, req.tenant.agencyId), agentAvailable: !!getModel() });
+    const all = await Trips.messages(trip.id, req.tenant.agencyId);
+    // Stored tool results (offer data used to remember what was shown) are internal: never returned to the client.
+    res.json({ messages: all.filter((m) => m.role !== "tool"), agentAvailable: !!getModel() });
   } catch (err) { next(err); }
 });
 
+// One assistant turn per trip at a time in this process (a second message while one is running would interleave the
+// conversation). Multi-instance deployments need a shared lock; see GO_LIVE_CHECKLIST.md.
+const inFlightTrips = new Set();
+const AGENT_LIMITS = () => ({
+  perTrip: Number(process.env.AGENT_MAX_MESSAGES_PER_TRIP_PER_DAY) || 60,
+  perAgency: Number(process.env.AGENT_MAX_MESSAGES_PER_AGENCY_PER_DAY) || 600,
+  modelTimeoutMs: Number(process.env.AGENT_MODEL_TIMEOUT_MS) || 45_000,
+});
+
 router.post("/:tripId/messages", async (req, res, next) => {
+  let lockedTrip = null;
   try {
     const agencyId = req.tenant.agencyId;
-    const text = req.body && typeof req.body.message === "string" ? req.body.message.trim() : "";
-    if (!text || text.length > 4000) throw bad("message is required (max 4000 characters)");
+    const raw = req.body && typeof req.body.message === "string" ? req.body.message.trim() : "";
+    if (!raw || raw.length > 4000) throw bad("message is required (max 4000 characters)");
     const trip = await loadTrip(req);
     const model = getModel();
     if (!model) throw new ApiError("AGENT_MODEL_NOT_CONFIGURED", 503, "Assistant unavailable", "No AI model is configured for this deployment. You can still search and add offers manually.");
+
+    const limits = AGENT_LIMITS();
+    const since = new Date(Date.now() - 24 * 3600_000);
+    if ((await Trips.countUserMessagesSince({ agencyId, tripId: trip.id, since })) >= limits.perTrip || (await Trips.countUserMessagesSince({ agencyId, since })) >= limits.perAgency) {
+      throw new ApiError("AGENT_LIMIT_REACHED", 429, "Assistant limit reached", "The assistant has reached its daily message limit. You can keep searching and adding offers manually, or try again tomorrow.");
+    }
+    if (inFlightTrips.has(trip.id)) throw new ApiError("AGENT_BUSY", 409, "Assistant is busy", "The assistant is still working on your previous message. Wait for it to finish.");
+    inFlightTrips.add(trip.id); lockedTrip = trip.id;
+
+    // Data minimisation: obvious identifiers in free text are removed before the message is stored or sent anywhere.
+    const text = redactFreeText(raw);
     const party = await Trips.bookingParties(trip, { withPassport: false });
     const traveller = party ? { id: trip.traveler_id, firstName: party.first_name, nationality: party.nationality, preferences: (trip.brief || {}).preferences } : {};
-    const handlers = createToolHandlers({ agencyId, tripId: trip.id, traveller }, { tapi: internalTapi(req), trips: Trips });
+    const prior = offersFromToolMessages(await Trips.recentToolMessages(trip.id, agencyId, 6));
+    const handlers = createToolHandlers({ agencyId, tripId: trip.id, traveller }, { tapi: internalTapi(req), trips: Trips, priorOffers: prior });
     const past = (await Trips.messages(trip.id, agencyId)).filter((m) => m.role !== "tool").slice(-20).map((m) => ({ role: m.role, content: m.content }));
     await Trips.addMessage({ agencyId, tripId: trip.id, role: "user", content: text });
-    const out = await runAgentTurn({ model, toolSpecs: TOOL_SPECS, handlers, history: past, userMessage: text });
+    const toolSpecs = getToolSpecs(process.env);
+    const out = await runAgentTurn({ model, toolSpecs, handlers, history: past, userMessage: text, system: SYSTEM_PROMPT + describePriorOffers(prior), modelTimeoutMs: limits.modelTimeoutMs });
+    // Keep this turn's tool results so the next message can refer to the offers that were shown.
+    for (const m of out.messages.filter((x) => x.role === "tool")) {
+      await Trips.addMessage({ agencyId, tripId: trip.id, role: "tool", content: m.content, toolTrace: { tool: m.name, toolCallId: m.toolCallId } });
+    }
     await Trips.addMessage({ agencyId, tripId: trip.id, role: "assistant", content: out.text, toolTrace: out.traces });
+    // Usage log: counts only, never message content.
+    console.log(JSON.stringify({ event: "agent_turn", agencyId, tripId: trip.id, model: model.model || null, rounds: out.usage && out.usage.rounds, inputTokens: out.usage && out.usage.inputTokens, outputTokens: out.usage && out.usage.outputTokens, degraded: !!out.degraded, reason: out.reason || null, tools: out.traces.length }));
     res.json({ reply: out.text, degraded: !!out.degraded, tools: out.traces.map((t) => ({ tool: t.tool, status: t.status })) });
   } catch (err) { next(err); }
+  finally { if (lockedTrip) inFlightTrips.delete(lockedTrip); }
 });
 
 module.exports = router;

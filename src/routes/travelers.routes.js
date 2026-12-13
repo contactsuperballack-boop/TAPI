@@ -11,9 +11,9 @@ const { isUuid } = require("../domain/ids");
 
 const router = express.Router();
 const bad = (d) => new ApiError("VALIDATION_ERROR", 400, "Invalid request", d);
-const COLS = `t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.passport_last4, t.nationality, t.created_at, c.email, c.phone`;
+const COLS = `t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.passport_last4, t.passport_country, to_char(t.passport_expiry,'YYYY-MM-DD') AS passport_expiry, t.nationality, t.created_at, c.email, c.phone`;
 const view = (r) => ({ id: r.id, firstName: r.first_name, lastName: r.last_name, dateOfBirth: r.date_of_birth, nationality: r.nationality,
-  passportMasked: maskedPassport(r), email: r.email || null, phone: r.phone || null, createdAt: r.created_at,
+  passportMasked: maskedPassport(r), passportCountry: r.passport_country || null, passportExpiry: r.passport_expiry || null, email: r.email || null, phone: r.phone || null, createdAt: r.created_at,
   // the list/profile view never decrypts: it only needs to know whether a passport is on file
   missingForFlights: missingForBooking("flight", { ...r, passport_number: hasPassport(r) ? "on-file" : null }) });
 const isTraveller = (req) => req.principal && req.principal.role === "traveller";
@@ -29,9 +29,10 @@ async function update(travelerId, agencyId, v) {
     await q.query(
       `UPDATE travelers SET first_name=COALESCE($3,first_name), last_name=COALESCE($4,last_name), date_of_birth=COALESCE($5::date,date_of_birth),
               passport_number_enc=COALESCE($6,passport_number_enc), passport_last4=COALESCE($7,passport_last4),
-              passport_number=CASE WHEN $6::text IS NOT NULL THEN NULL ELSE passport_number END, nationality=COALESCE($8,nationality)
+              passport_number=CASE WHEN $6::text IS NOT NULL THEN NULL ELSE passport_number END, nationality=COALESCE($8,nationality),
+              passport_country=COALESCE($9,passport_country), passport_expiry=COALESCE($10::date,passport_expiry)
         WHERE id=$1 AND agency_id=$2`,
-      [travelerId, agencyId, v.firstName ?? null, v.lastName ?? null, v.dateOfBirth ?? null, sealed ? sealed.enc : null, sealed ? sealed.last4 : null, v.nationality ?? null]);
+      [travelerId, agencyId, v.firstName ?? null, v.lastName ?? null, v.dateOfBirth ?? null, sealed ? sealed.enc : null, sealed ? sealed.last4 : null, v.nationality ?? null, v.passportCountry ?? null, v.passportExpiry ?? null]);
     if (v.phone !== undefined) await q.query(`UPDATE customers SET phone=$3 WHERE agency_id=$2 AND id=(SELECT customer_id FROM travelers WHERE id=$1 AND agency_id=$2)`, [travelerId, agencyId, v.phone]);
   });
   return load(travelerId, agencyId);
@@ -76,8 +77,8 @@ router.post("/", requireRole("admin", "agent"), async (req, res, next) => {
     const sealed = value.passportNumber ? sealPassport(id, value.passportNumber) : null;
     await db.withTransaction(async (q) => {
       const c = await q.query(`INSERT INTO customers (agency_id, full_name, email, phone) VALUES ($1,$2,$3,$4) RETURNING id`, [req.tenant.agencyId, `${value.firstName} ${value.lastName}`, b.email, value.phone || null]);
-      await q.query(`INSERT INTO travelers (id, agency_id, customer_id, first_name, last_name, date_of_birth, passport_number_enc, passport_last4, nationality) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [id, req.tenant.agencyId, c.rows[0].id, value.firstName, value.lastName, value.dateOfBirth || null, sealed ? sealed.enc : null, sealed ? sealed.last4 : null, value.nationality || null]);
+      await q.query(`INSERT INTO travelers (id, agency_id, customer_id, first_name, last_name, date_of_birth, passport_number_enc, passport_last4, nationality, passport_country, passport_expiry) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [id, req.tenant.agencyId, c.rows[0].id, value.firstName, value.lastName, value.dateOfBirth || null, sealed ? sealed.enc : null, sealed ? sealed.last4 : null, value.nationality || null, value.passportCountry || null, value.passportExpiry || null]);
     });
     res.status(201).json(view(await load(id, req.tenant.agencyId)));
   } catch (err) { next(err); }

@@ -21,18 +21,67 @@ async function executeAction(action, { payment, provider, Ledger, Payments, now 
   if (action.type === "refund" && action.amountMinor > bal.captured - bal.refunded) return { action: action.type, result: "escalate", code: "REFUND_EXCEEDS_BALANCE" };
 
   await Ledger.append({ ...base, kind: `${action.type}_requested`, idempotencyKey: `${action.key}:req`, providerRef: payment.provider_ref });
+  const paystackRefundReference = action.type === "refund" && provider.code === "paystack"
+    ? provider.getRefundReference(action.key) : null;
+  if (paystackRefundReference) {
+    // Persist the deterministic reference before provider I/O so an early webhook or process crash is recoverable.
+    await Payments.recordRefundRequest({
+      agencyId: payment.agency_id, orderId: payment.order_id, paymentId: payment.id,
+      provider: provider.code, providerRefundReference: paystackRefundReference,
+      amountMinor: action.amountMinor, currency: action.currency,
+      idempotencyKey: action.key, status: "reconciliation_required",
+    });
+  }
 
   let providerResult;
   try {
     const args = { providerRef: payment.provider_ref, amountMinor: action.amountMinor, currency: action.currency, idempotencyKey: action.key, releaseRemainder: Boolean(action.releaseRemainder) };
     providerResult = await provider[action.type](args);
   } catch (err) {
+    if (paystackRefundReference && err && err.definitive === true) {
+      await Payments.updatePaystackRefundStatus(paystackRefundReference, "refund_failed", null);
+    }
     if (err && err.definitive === true) {
       await Ledger.append({ ...base, kind: `${action.type}_failed`, idempotencyKey: `${action.key}:fail:${now().getTime()}`, detail: { error: String(err.message).slice(0, 300) } });
       if (action.type === "capture") await Payments.markCaptureFailed(payment.id);
       return { action: action.type, result: "failed", code: `${action.type.toUpperCase()}_FAILED`, error: err.message };
     }
     return { action: action.type, result: "in_doubt", error: err && err.message };
+  }
+
+  if (paystackRefundReference) {
+    const status = String(providerResult && providerResult.status || "pending").toLowerCase();
+    const reference = providerResult && providerResult.refundReference || paystackRefundReference;
+    const returnedMinor = providerResult && providerResult.refundedMinor != null ? Number(providerResult.refundedMinor) : action.amountMinor;
+    const returnedCurrency = providerResult && providerResult.currency || action.currency;
+    if (!Number.isSafeInteger(returnedMinor) || returnedMinor !== action.amountMinor || returnedCurrency !== action.currency) {
+      await Payments.recordRefundRequest({
+        agencyId: payment.agency_id, orderId: payment.order_id, paymentId: payment.id,
+        provider: provider.code, providerRefundReference: reference,
+        amountMinor: action.amountMinor, currency: action.currency,
+        idempotencyKey: action.key, status: "reconciliation_required",
+      });
+      return { action: action.type, result: "in_doubt", code: "PAYSTACK_REFUND_RESPONSE_MISMATCH" };
+    }
+    await Payments.recordRefundRequest({
+      agencyId: payment.agency_id, orderId: payment.order_id, paymentId: payment.id,
+      provider: provider.code, providerRefundReference: reference,
+      amountMinor: returnedMinor,
+      currency: returnedCurrency,
+      idempotencyKey: action.key,
+      status: ["processed", "success", "refunded"].includes(status) ? "processing" : ["pending", "processing"].includes(status) ? "processing" : "reconciliation_required",
+    });
+    if (["processed", "success", "refunded"].includes(status)) {
+      await Payments.updatePaystackRefundStatus(reference, "refund_processed", null);
+      return { action: action.type, result: "done", providerStatus: status };
+    }
+    if (status === "failed") {
+      await Payments.updatePaystackRefundStatus(reference, "refund_failed", null);
+      return { action: action.type, result: "failed", code: "REFUND_FAILED" };
+    }
+    // Paystack refunds are asynchronous: a successful POST /refund is not proof the traveller has received funds.
+    // The signed refund.processed webhook is the only completion signal.
+    return { action: action.type, result: "in_doubt", providerStatus: status };
   }
 
   await Payments.applySettlementCompletion(payment.id, { kind: action.type, entry: { ...base, kind: action.type, idempotencyKey: `${action.key}:done`, providerRef: (providerResult && providerResult.providerRef) || payment.provider_ref } });

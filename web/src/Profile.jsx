@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLoad } from "./useLoad.js";
 import { Banner, Chip, Field, Loading, errText } from "./ui.jsx";
 import { useSession } from "./session.jsx";
@@ -38,6 +38,58 @@ export function ProfileForm({ person, onSave, saveLabel = "Save details" }) {
   );
 }
 
+function LetsFGConnectionCard({ api, onAuthError }) {
+  const [status, setStatus] = useState(null);
+  const [tools, setTools] = useState(null);
+  const [sample, setSample] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  async function refresh() {
+    try { setStatus(await api.letsfgStatus()); setError(""); }
+    catch (e) { if (e.status === 401) onAuthError(); else setError(errText(e)); }
+  }
+  useEffect(() => {
+    refresh();
+    if (window.location.hash.includes("letsfg=connected")) setNotice("Your LetsFG account is connected.");
+    if (window.location.hash.includes("letsfg=error")) setError("LetsFG connection was not completed. Please try again.");
+  }, []);
+  async function connect() {
+    setBusy(true); setError("");
+    try { const result = await api.startLetsFGConnect(); window.location.assign(result.authorizationUrl); }
+    catch (e) { if (e.status === 401) onAuthError(); else setError(errText(e)); setBusy(false); }
+  }
+  async function captureSample() {
+    setBusy(true); setError(""); setSample(null);
+    try { setSample(await api.letsfgProbeSearch({ origin: "LOS", destination: "LHR", departDate: new Date(Date.now() + 45 * 86400000).toISOString().slice(0, 10) })); }
+    catch (e) { if (e.status === 401) onAuthError(); else setError(errText(e)); }
+    finally { setBusy(false); }
+  }
+  async function inspectTools() {
+    setBusy(true); setError("");
+    try { const result = await api.letsfgTools(); setTools(result.tools || []); }
+    catch (e) { if (e.status === 401) onAuthError(); else setError(errText(e)); }
+    finally { setBusy(false); }
+  }
+  async function disconnect() {
+    setBusy(true); setError("");
+    try { await api.disconnectLetsFG(); setStatus({ connected: false, status: "disconnected", scopes: [] }); setTools(null); setNotice("LetsFG has been disconnected from this TAPI account."); }
+    catch (e) { if (e.status === 401) onAuthError(); else setError(errText(e)); }
+    finally { setBusy(false); }
+  }
+  return <section className="card stack">
+    <div className="row between"><div><h2>LetsFG connection</h2><p className="sub">Connect your own LetsFG account to enable supplier access through its hosted MCP service.</p></div><Chip tone={status?.connected ? "ok" : "muted"}>{status?.connected ? "Connected" : "Not connected"}</Chip></div>
+    {error && <Banner>{error}</Banner>}{notice && <Banner tone="ok">{notice}</Banner>}
+    <p className="sub" style={{ margin: 0 }}>Connecting uses OAuth approval and does not require a card. This TAPI integration defaults to flight-search scope only. Hotel search may require a payment method on your LetsFG account. Booking permissions remain disabled until TAPI's payment ownership and supplier-booking policy are approved.</p>
+    {status?.connected ? <>
+      <div className="kv"><dt>Granted scopes</dt><dd>{(status.scopes || []).join(", ") || "Not reported"}</dd><dt>Connected</dt><dd>{status.connectedAt ? new Date(status.connectedAt).toLocaleString() : "—"}</dd></div>
+      <div className="row wrap"><button className="btn primary" onClick={inspectTools} disabled={busy}>{busy ? "Checking…" : "Inspect MCP tools"}</button><button className="btn" onClick={captureSample} disabled={busy}>{busy ? "Working…" : "Capture sample search"}</button><button className="btn danger" onClick={disconnect} disabled={busy}>Disconnect</button></div>
+      {sample && <div className="stack"><strong>Sample search result (read-only, nothing booked)</strong><p className="sub">Copy everything below and send it to the TAPI developers so flight results can be matched exactly.</p><textarea className="textarea" readOnly rows={10} value={JSON.stringify(sample, null, 2)} onFocus={(e) => e.target.select()} /></div>}
+      {tools && <div className="stack"><strong>LetsFG tools available to this connection</strong>{tools.length ? tools.map((tool) => <div className="tool-row" key={tool.name}><strong>{tool.name}</strong><span className="sub">{tool.description}</span></div>) : <p className="sub">No tools were returned by the connected MCP server.</p>}</div>}
+    </> : <button className="btn primary" onClick={connect} disabled={busy}>{busy ? "Preparing connection…" : "Connect LetsFG"}</button>}
+  </section>;
+}
+
 export function MyDetails({ onAuthError }) {
   const { api } = useSession();
   const { data, error, loading, reload } = useLoad(() => api.myProfile(), [api], onAuthError);
@@ -53,6 +105,7 @@ export function MyDetails({ onAuthError }) {
             ? <Banner tone="warn">To book flights we still need your {missingText(data.missingForFlights)}.</Banner>
             : <Chip tone="ok">Ready to book flights</Chip>}
           <div className="card"><ProfileForm person={data} onSave={async (b) => { await api.updateMyProfile(b); await reload(); }} /></div>
+          <LetsFGConnectionCard api={api} onAuthError={onAuthError} />
         </>
       )}
     </div>

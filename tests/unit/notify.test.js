@@ -34,3 +34,26 @@ test("failures are swallowed and logged without the message body; no mailer or r
   assert.equal(await createNotifier({ getMailer: () => null }).bookingDeclined({ ...base, reason: "x" }), false);
   assert.equal(await createNotifier({ getMailer: () => createMailer("memory") }).bookingDeclined({ ...base, to: null, reason: "x" }), false);
 });
+
+test("document available email links to the trip and does not claim the PDF was supplier-validated", async () => {
+  const m = createMailer("memory"); const n = createNotifier({ getMailer: () => m, baseUrl: "https://tapi.test" });
+  assert.equal(await n.documentAvailable({ ...base, documentKind: "hotel_voucher", fileName: "voucher.pdf" }), true);
+  assert.match(m.outbox[0].subject, /hotel voucher is ready/);
+  assert.match(m.outbox[0].text, /voucher.pdf/);
+  assert.match(m.outbox[0].text, /https:\/\/tapi.test\/app\/#\/trips\/t-1/);
+  assert.match(m.outbox[0].text, /does not independently verify ticket or voucher validity/);
+});
+
+test("booking status notifications distinguish ticket pending, action required, review and cancellation", async () => {
+  const m = createMailer("memory"); const n = createNotifier({ getMailer: () => m, baseUrl: "https://tapi.test" });
+  await n.ticketingPending({ to: base.to, tripTitle: base.tripTitle, tripId: base.tripId });
+  await n.bookingActionRequired({ to: base.to, tripTitle: base.tripTitle, tripId: base.tripId });
+  await n.bookingUnderReview({ to: base.to, tripTitle: base.tripTitle, tripId: base.tripId });
+  await n.bookingCancelled({ to: base.to, tripTitle: base.tripTitle, tripId: base.tripId });
+  await n.bookingFailed({ ...base });
+  assert.match(m.outbox[0].text, /ticket has not yet been confirmed as issued/);
+  assert.match(m.outbox[1].text, /additional information or action/);
+  assert.match(m.outbox[2].text, /do not submit another booking/);
+  assert.match(m.outbox[3].subject, /Booking cancelled/);
+  assert.match(m.outbox[4].text, /supplier could not complete/);
+});

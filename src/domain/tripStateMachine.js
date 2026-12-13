@@ -45,6 +45,8 @@ function mapBookingStatusToItemStatus(bookingStatus) {
     case "pending":
     case "processing":
       return "booking";
+    case "ticketing_pending":
+      return "ticketing_pending";
     case "confirmed":
       return "confirmed";
     case "action_required":
@@ -73,7 +75,7 @@ function deriveTripState(items) {
   if (live.length === 0) return null;
   const s = (x) => live.filter((i) => i.status === x).length;
   if (s("reconciliation_required") || s("failed") || s("action_required")) return "needs_attention";
-  if (s("booking") || s("agent_requested") || s("agent_working")) return "booking"; // waiting on an agent counts as booking in progress
+  if (s("booking") || s("ticketing_pending") || s("agent_requested") || s("agent_working")) return "booking"; // waiting on an agent counts as booking in progress
   const confirmed = s("confirmed");
   if (confirmed === live.length) return "booked";
   if (confirmed > 0) return "partially_booked";
@@ -92,7 +94,7 @@ function pathForward(from, to) {
 
 // When items fall back out of booking (agent request withdrawn, or sent back for re-approval) the trip must not
 // keep saying "booking". Returns the state to step back to, or null to leave it.
-const IN_PROGRESS = ["booking", "agent_requested", "agent_working", "confirmed", "action_required", "reconciliation_required", "failed"];
+const IN_PROGRESS = ["booking", "ticketing_pending", "agent_requested", "agent_working", "confirmed", "action_required", "reconciliation_required", "failed"];
 function regressTarget(status, items) {
   if (status !== "booking") return null;
   return (items || []).some((i) => IN_PROGRESS.includes(i.status)) ? null : "itinerary_ready";

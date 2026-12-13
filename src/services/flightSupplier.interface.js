@@ -15,6 +15,7 @@
 const OFFER_VALIDATION_MODES = ["explicit", "at-booking", "none"];
 
 const DEFAULT_CAPABILITIES = Object.freeze({
+  bookable: true,            // false = SEARCH-ONLY supplier: the booking route refuses before creating anything
   asyncBooking: false,       // book() only ACCEPTS; final result arrives later via getBooking()
   reserveThenTicket: false,  // a PNR can exist before a ticket is issued (GDS-style)
   supportsAnswer: false,
@@ -34,10 +35,11 @@ class FlightSupplier {
   async resolveLocation(query) { throw new Error("not implemented"); }
 
   /** Kick off an async search. @returns {Promise<{supplierSearchRef:string}>} */
-  async search(criteria) { throw new Error("not implemented"); }
+  /** @param {object} [ctx] per-request context { agencyId, userId }: suppliers whose credentials are per traveller (MCP) need it */
+  async search(criteria, ctx) { throw new Error("not implemented"); }
 
   /** Poll a previously started search. @returns {Promise<{status:'processing'|'completed'|'failed', offers:Array}>} */
-  async pollSearch(supplierSearchRef) { throw new Error("not implemented"); }
+  async pollSearch(supplierSearchRef, ctx) { throw new Error("not implemented"); }
 
   async getOffer(supplierOfferRef) { throw new Error("not implemented"); }
 

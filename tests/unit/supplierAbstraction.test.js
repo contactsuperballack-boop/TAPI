@@ -177,12 +177,28 @@ test("sandbox search snapshot is size-capped by trimming offers", () => {
 });
 
 // ---- registry ---------------------------------------------------------------------
+test("registry blocks legacy LetsFG Developer API adapters unless an operator explicitly opts into migration mode", () => {
+  const reg = require("../../src/services/supplierRegistry");
+  const previous = process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED;
+  try {
+    delete process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED;
+    assert.throws(() => reg.getSupplier("letsfg"), (e) => e.code === "SUPPLIER_NOT_CONFIGURED" && /PFS OAuth\/MCP/.test(e.detail));
+    assert.throws(() => reg.getHotelSupplier("letsfg"), (e) => e.code === "SUPPLIER_NOT_CONFIGURED" && /PFS\/MCP/.test(e.detail));
+  } finally {
+    if (previous === undefined) delete process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED;
+    else process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED = previous;
+  }
+});
+
 test("registry: default supplier, unknown codes, and scaffold gating", () => {
   const reg = require("../../src/services/supplierRegistry");
   const prev = { ...process.env };
   try {
-    delete process.env.FLIGHT_SUPPLIER_CODE; delete process.env.TIQWA_ENABLED;
-    assert.equal(reg.defaultFlightSupplierCode(), "letsfg");
+    delete process.env.FLIGHT_SUPPLIER_CODE; delete process.env.TIQWA_ENABLED; delete process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED;
+    assert.equal(reg.defaultFlightSupplierCode(), "letsfg_mcp");            // LetsFG over MCP is the default now
+    process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED = "true";
+    assert.equal(reg.defaultFlightSupplierCode(), "letsfg");                // legacy only when an operator opts in
+    delete process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED;
     process.env.FLIGHT_SUPPLIER_CODE = "nope";
     assert.throws(() => reg.defaultFlightSupplierCode(), (e) => /not a known flight supplier/.test(e.detail));
     process.env.FLIGHT_SUPPLIER_CODE = "tiqwa";
@@ -192,6 +208,8 @@ test("registry: default supplier, unknown codes, and scaffold gating", () => {
     const t = reg.getSupplier("tiqwa");
     assert.equal(t.capabilities.reserveThenTicket, true);
     assert.equal(reg.getSupplier("tiqwa"), t); // memoised
+    process.env.FLIGHT_SUPPLIER_CODE = "letsfg_mcp"; process.env.LETSFG_MCP_SEARCH_ENABLED = "false";
+    assert.throws(() => reg.getSupplier("letsfg_mcp"), (e) => /switched off/.test(e.detail));
   } finally { process.env = prev; }
 });
 

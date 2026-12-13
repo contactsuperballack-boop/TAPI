@@ -11,6 +11,8 @@ const { Errors } = require("../domain/errors");
 const { mapBookingState } = require("../domain/bookingState");
 const { classifyBookingOutcome } = require("../domain/bookingFailure");
 const { classifyBookResult } = require("./bookingSync");
+const { createBookingGuarded } = require("./bookingGuards");
+const { toMinor } = require("../domain/money");
 
 /**
  * @param {{agencyId:string, idempotencyKey:string, body:object}} input
@@ -29,29 +31,44 @@ async function executeFlightBooking({ agencyId, idempotencyKey, body }, deps) {
   // leave a half-started booking behind.
   const supplier = getSupplier(offer.supplier_code);
   const caps = supplier.capabilities;
+  if (caps.bookable === false) {
+    // Search-only supplier (e.g. LetsFG over MCP): no booking row, no side effect. The offer can still go into a trip for a
+    // consultant to book through the supplier's own page.
+    throw Errors.NotSupported("Booking through this supplier is not enabled yet. Add the offer to your trip and ask a consultant to book it.");
+  }
   if ((body.sandboxScenario || body.sandboxSpeed) && !caps.sandbox) {
     throw Errors.ValidationFailed("sandboxScenario/sandboxSpeed are only accepted when the supplier is running in sandbox mode.");
   }
-
-  // One live booking per offer. A DIFFERENT idempotency key while a booking for this offer is open or ambiguous would
-  // be a second supplier booking. (Same key = a retry, handled as a replay below.) Race-safe backstop: migration 021.
-  const live = await Bookings.findLiveForOffer(offer.id);
-  if (live && live.idempotency_key !== idempotencyKey) {
-    throw Errors.BookingInProgressForOffer(`Booking ${live.id} for this offer is '${live.status}'. Wait for it to resolve instead of booking again.`);
-  }
-
-  let created;
-  try {
-    created = await Bookings.createOrGetExisting({
-      agencyId, offerId: offer.id, type: "flight", idempotencyKey, supplierCode: offer.supplier_code,
-      travelerIds: travelerIds || [], correlationId: newId(), requestHash: hashRequestBody(body),
-    });
-  } catch (err) {
-    if (err && err.code === "23505" && /uniq_live_booking_per_offer/.test(err.constraint || err.message || "")) {
-      throw Errors.BookingInProgressForOffer("Another booking for this offer was created at the same moment.");
+  // Explicit suppliers must be re-priced before a booking row or supplier mutation exists.
+  // The adapter repeats this check immediately before POST /air/orders to close the price race.
+  let preparedSupplierPassengers;
+  if (caps.offerValidation === "explicit") {
+    const validation = await supplier.validateOffer(offer.supplier_offer_ref, { passengers, contact, travelerIds: travelerIds || [], agencyId });
+    const latest = validation && validation.offer;
+    const samePrice = latest && Number(latest.price) === Number(offer.price) && String(latest.currency).toUpperCase() === String(offer.currency).toUpperCase();
+    if (!validation || !validation.valid || !samePrice) {
+      throw Object.assign(new Error("The supplier price or availability changed. Search again and obtain fresh customer approval before booking."), { code: "PRICE_CHANGED", status: 409 });
     }
-    throw err;
+    preparedSupplierPassengers = validation.preparedPassengers;
   }
+
+  // Optional pilot control: refuse a Duffel order unless the operator's
+  // recorded supplier float covers the exact supplier price. This is a
+  // register-based guard, not a live Duffel balance query; disabled by
+  // default until the float register has been reconciled by treasury staff.
+  if (offer.supplier_code === "duffel" && process.env.DUFFEL_FLOAT_GUARD_ENABLED === "true") {
+    const { SupplierTreasury } = require("./supplierTreasury");
+    await SupplierTreasury.assertSufficientFloat({
+      agencyId, supplierCode: "duffel", currency: offer.currency,
+      requiredMinor: toMinor(offer.price, offer.currency),
+    });
+  }
+
+  // One live booking per offer, with the database index as the race-safe backstop (see bookingGuards.js).
+  const created = await createBookingGuarded(Bookings, {
+    agencyId, offerId: offer.id, type: "flight", idempotencyKey, supplierCode: offer.supplier_code,
+    travelerIds: travelerIds || [], correlationId: newId(), requestHash: hashRequestBody(body),
+  });
   const { booking, isNew, hashMismatch } = created;
   if (!isNew) {
     if (hashMismatch) throw Errors.IdempotencyKeyReused(idempotencyKey);
@@ -67,6 +84,12 @@ async function executeFlightBooking({ agencyId, idempotencyKey, body }, deps) {
     supplierResult = await supplier.book(offer.supplier_offer_ref, passengers, contact, {
       supplierSearchId: offer.payload && offer.payload.supplierSearchId,
       idempotencyKey: submissionKey,
+      bookingId: booking.id,
+      agencyId,
+      expectedPrice: offer.price,
+      expectedCurrency: offer.currency,
+      travelerIds: travelerIds || [],
+      preparedPassengers: preparedSupplierPassengers,
       wantSeat: body.wantSeat,
       sandboxScenario: body.sandboxScenario,
       sandboxSpeed: body.sandboxSpeed,

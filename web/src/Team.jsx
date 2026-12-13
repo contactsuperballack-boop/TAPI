@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLoad } from "./useLoad.js";
-import { Banner, Chip, Field, Loading, Sheet, Icon, errText } from "./ui.jsx";
+import { Avatar, Banner, Chip, Field, Loading, Sheet, Icon, errText } from "./ui.jsx";
 import { Empty } from "./TripsView.jsx";
 import { ROLE_LABEL, useSession } from "./session.jsx";
 
@@ -39,9 +39,9 @@ export function TeamView({ onAuthError }) {
       {err && <Banner onClose={() => setErr(null)}>{err}</Banner>}
       {loading && !data ? <Loading n={2} /> : data && data.length === 0 ? <Empty title="Just you so far" action={<button className="btn primary" onClick={() => setOpen(true)}>Invite a team member</button>}>Invite agents so they can plan and book for clients.</Empty> : (
         <div className="stack">{(data || []).map((m) => (
-          <div className="card row between" key={m.membershipId}>
-            <div><strong>{m.fullName}</strong><div className="sub">{m.email}</div>
-              <div className="row wrap" style={{ marginTop: 6 }}><Chip tone="info">{ROLE_LABEL[m.role]}</Chip>{!m.inviteAccepted && <Chip tone="warn">Invite pending</Chip>}{m.status === "disabled" && <Chip tone="muted">Disabled</Chip>}</div></div>
+          <div className="card row between person-card" key={m.membershipId}>
+            <div className="row" style={{ alignItems: "start", flex: 1, minWidth: 0 }}><Avatar name={m.fullName} size={44} /><div style={{ minWidth: 0 }}><strong>{m.fullName}</strong><div className="sub">{m.email}</div>
+              <div className="row wrap" style={{ marginTop: 6 }}><Chip tone="info">{ROLE_LABEL[m.role]}</Chip>{!m.inviteAccepted && <Chip tone="warn">Invite pending</Chip>}{m.status === "disabled" && <Chip tone="muted">Disabled</Chip>}</div></div></div>
             {m.userId !== principal.userId && <button className="btn sm" onClick={() => toggle(m)}>{m.status === "active" ? "Disable" : "Enable"}</button>}
           </div>))}
         </div>

@@ -1,4 +1,5 @@
 const { ApiError } = require("../domain/errors");
+const { safeError } = require("../utils/redact");
 
 // Client mistakes that Express/body-parser/pg raise as plain Errors: answer 4xx, never 500, never echo internals.
 function clientError(err) {
@@ -17,9 +18,10 @@ function errorHandler(rawErr, req, res, next) {
 
   if (!isKnown) {
     // Never leak internal stack traces or raw supplier payloads to clients.
-    console.error("[unhandled]", req.correlationId, err);
+    console.error("[unhandled]", req.correlationId, JSON.stringify(safeError(err))); // never the raw error: db errors carry the offending values
   }
 
+  if (isKnown && err.retryAfterSeconds) res.set("Retry-After", String(err.retryAfterSeconds));
   res.status(status).type("application/problem+json").json({
     type: `https://tapi.dev/errors/${isKnown ? err.code.toLowerCase() : "internal-error"}`,
     title: isKnown ? err.message : "Internal Server Error",

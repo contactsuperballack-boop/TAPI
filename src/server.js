@@ -1,4 +1,11 @@
 require("dotenv").config();
+// Refuse to start in production with an unsafe configuration (names the setting, never the value).
+{
+  const { checkProductionConfig } = require("./config/productionChecks");
+  const issues = checkProductionConfig(process.env);
+  for (const i of issues) (i.level === "error" ? console.error : console.warn)(`[config] ${i.level.toUpperCase()} ${i.code}: ${i.message}`);
+  if (issues.some((i) => i.level === "error")) { console.error("[config] refusing to start: fix the errors above."); process.exit(1); }
+}
 const app = require("./app");
 const db = require("./db");
 

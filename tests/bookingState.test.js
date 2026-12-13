@@ -48,10 +48,16 @@ describe("classifyBookingFailure", () => {
     expect(classifyBookingFailure({ code: "SUPPLIER_UNAVAILABLE" })).toBe("reconciliation_required");
   });
 
-  test("conclusive errors -> failed", () => {
+  test("provably conclusive errors -> failed", () => {
     expect(classifyBookingFailure({ code: "VALIDATION_FAILED" })).toBe("failed");
-    expect(classifyBookingFailure(new Error("something else"))).toBe("failed");
-    expect(classifyBookingFailure({})).toBe("failed");
-    expect(classifyBookingFailure(null)).toBe("failed");
+    expect(classifyBookingFailure({ code: "SUPPLIER_REJECTED" })).toBe("failed");
+    expect(classifyBookingFailure({ status: 422 })).toBe("failed");
+  });
+
+  test("FAIL-SAFE: anything unrecognised is ambiguous, never a definite failure (the supplier may have booked)", () => {
+    expect(classifyBookingFailure(new Error("something else"))).toBe("reconciliation_required");
+    expect(classifyBookingFailure(new TypeError("parse error after the supplier replied"))).toBe("reconciliation_required");
+    expect(classifyBookingFailure({})).toBe("reconciliation_required");
+    expect(classifyBookingFailure(null)).toBe("reconciliation_required");
   });
 });

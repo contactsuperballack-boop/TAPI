@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApi, ApiError } from "../src/api.js";
-import { formatMoney, totalsByCurrency, budgetState, describeLeg, describeItem, priceLabelMeta, itemStatusMeta, minutesLeft, dateRange } from "../src/format.js";
+import { formatMoney, totalsByCurrency, budgetState, describeLeg, describeItem, priceLabelMeta, itemStatusMeta, minutesLeft, dateRange, bookingDetailRows, journeyGuidance, journeyProgress } from "../src/format.js";
 
 function fakeFetch(routes) {
   const calls = [];
@@ -38,15 +38,22 @@ test("api: approve sends exactly the price on screen; book carries a stable idem
   assert.equal(calls[2].opts.headers["Idempotency-Key"], "ui-book-a1");
 });
 
-test("api: search polls until completed; failed and timeout surface clear errors", async () => {
-  const mk = (statuses) => { let n = 0; return fakeFetch({ "POST /v1/flights/search": { status: 202, body: { searchId: "s1" } }, "GET /v1/flights/search/s1": () => ({ body: { status: statuses[Math.min(n++, statuses.length - 1)], offers: [{ offerId: "o1" }] } }) }); };
+test("api: multi-supplier flight search polls group results and preserves supplier statuses", async () => {
+  const mk = (statuses) => { let n = 0; return fakeFetch({
+    "POST /v1/flights/search/multi": { status: 202, body: { groupId: "g1", status: "processing" } },
+    "GET /v1/flights/search/multi/g1": () => ({ body: { status: statuses[Math.min(n++, statuses.length - 1)], offers: [{ offerId: "o1", supplierCode: "duffel" }], suppliers: [{ supplier: "letsfg_mcp", status: "completed" }, { supplier: "duffel", status: "failed" }] } }),
+  }); };
   const p = { origin: "abv", destination: "lhr", departDate: "2026-12-10", adults: 1 };
-  let { f, calls } = mk(["processing", "processing", "completed"]);
+  let { f, calls } = mk(["processing", "completed"]);
   const r = await createApi({ apiKey: "k", fetchImpl: f, sleep: async () => {} }).searchFlights(p);
   assert.equal(r.offers[0].offerId, "o1");
+  assert.equal(r.suppliers[1].status, "failed");
   assert.equal(JSON.parse(calls[0].opts.body).origin, "ABV");
-  ({ f } = mk(["processing", "failed"]));
-  await assert.rejects(createApi({ apiKey: "k", fetchImpl: f, sleep: async () => {} }).searchFlights(p), (e) => e.code === "SEARCH_FAILED");
+  ({ f } = fakeFetch({
+    "POST /v1/flights/search/multi": { status: 202, body: { groupId: "g1" } },
+    "GET /v1/flights/search/multi/g1": { body: { status: "failed", offers: [], suppliers: [] } },
+  }));
+  await assert.rejects(createApi({ apiKey: "k", fetchImpl: f, sleep: async () => {} }).searchFlights(p), (e) => e.code === "ALL_SUPPLIERS_FAILED");
   ({ f } = mk(["processing"]));
   await assert.rejects(createApi({ apiKey: "k", fetchImpl: f, sleep: async () => {}, maxPolls: 3 }).searchFlights(p), (e) => e.code === "SEARCH_TIMEOUT");
 });
@@ -93,4 +100,103 @@ test("agent statuses read clearly, and approval/age helpers never show negative 
   assert.equal(approvalLeft("2026-11-14T10:30:00Z", now).text, "30 min left"); assert.equal(approvalLeft("2026-11-14T11:20:00Z", now).text, "1h 20m left"); assert.equal(approvalLeft("2026-11-16T10:00:00Z", now).text, "48h left");
   assert.equal(approvalLeft(null, now), null);
   assert.equal(timeAgo("2026-11-14T10:00:00Z", now), "just now"); assert.equal(timeAgo("2026-11-14T08:00:00Z", now), "2h ago"); assert.equal(timeAgo("2026-11-10T10:00:00Z", now), "4d ago"); assert.equal(timeAgo("2026-11-14T10:05:00Z", now), "just now");
+});
+
+
+test("api: hotel discovery sends the normalized guest and room request", async () => {
+  const { f, calls } = fakeFetch({
+    "POST /v1/hotels/search": { status: 202, body: { searchId: "h1" } },
+    "GET /v1/hotels/search/h1": { body: { status: "completed", offers: [{ offerId: "hotel-offer-1" }] } },
+  });
+  const api = createApi({ apiKey: "k", fetchImpl: f, sleep: async () => {} });
+  const result = await api.searchHotels({ destination: "Lagos, Nigeria", checkIn: "2026-12-10", checkOut: "2026-12-12", adults: "2", rooms: "1" });
+  assert.equal(result.offers[0].offerId, "hotel-offer-1");
+  assert.deepEqual(JSON.parse(calls[0].opts.body), { destination: "Lagos, Nigeria", checkIn: "2026-12-10", checkOut: "2026-12-12", guests: { adults: 2 }, rooms: 1 });
+});
+
+
+test("booking review shows only offer-backed flight and hotel detail fields", () => {
+  const flight = bookingDetailRows({ kind: "flight", details: { airline: "Example Air", outbound: { origin: "ABV", destination: "LOS", departure: "2026-12-10T08:00:00Z" }, stops: 0, baggage: "1 checked bag", secretInternal: "do not show" } });
+  assert.ok(flight.some(([k, v]) => k === "Airline" && v === "Example Air"));
+  assert.ok(flight.some(([k, v]) => k === "Outbound" && v.includes("ABV → LOS")));
+  assert.ok(flight.some(([k, v]) => k === "Stops" && v === "Direct"));
+  assert.ok(!flight.some(([k]) => k === "secretInternal"));
+  const hotel = bookingDetailRows({ kind: "hotel", details: { hotelName: "Test Hotel", checkIn: "2026-12-10", checkOut: "2026-12-12", roomType: "Deluxe", cancellationPolicy: "Free cancellation" } });
+  assert.ok(hotel.some(([k, v]) => k === "Hotel" && v === "Test Hotel"));
+  assert.ok(hotel.some(([k, v]) => k === "Cancellation" && v === "Free cancellation"));
+});
+
+
+test("journey guidance keeps pending ticket issuance separate from confirmed booking", () => {
+  assert.deepEqual(journeyGuidance({ status: "ticketing_pending" }), { title: "Reservation held · ticket pending", detail: "A reservation or PNR may exist, but the ticket has not been confirmed as issued." });
+  assert.match(journeyGuidance({ status: "confirmed" }).detail, /supplier confirmation reference/);
+  assert.match(journeyGuidance({ status: "reconciliation_required" }).detail, /Do not submit another booking/);
+  assert.deepEqual(journeyProgress({ status: "ticketing_pending" }).map((x) => [x.done, x.current]), [[true, false], [true, false], [false, true], [false, false]]);
+  assert.equal(journeyProgress({ status: "confirmed" })[3].done, true);
+  assert.equal(journeyProgress({ status: "cancelled" }), null);
+});
+
+
+test("api: trip document listing, PDF upload and authenticated download use private trip endpoints", async () => {
+  const calls = [];
+  const pdf = new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" });
+  const fetchImpl = async (url, opts) => {
+    calls.push({ url, opts });
+    if (opts.method === "GET" && url.endsWith("/documents")) return { ok: true, status: 200, json: async () => ({ documents: [{ id: "doc-1" }] }) };
+    if (opts.method === "POST") return { ok: true, status: 201, json: async () => ({ document: { id: "doc-1" } }) };
+    return { ok: true, status: 200, blob: async () => pdf };
+  };
+  const api = createApi({ apiKey: "session-token", fetchImpl });
+  assert.deepEqual(await api.listTripDocuments("trip-1"), [{ id: "doc-1" }]);
+  const file = new Blob(["%PDF-1.7 fixture"], { type: "application/pdf" });
+  Object.defineProperty(file, "name", { value: "ticket copy.pdf" });
+  assert.equal((await api.uploadTripDocument("trip-1", "item-1", file, "ticket")).id, "doc-1");
+  assert.equal(calls[1].opts.headers.Authorization, "Bearer session-token");
+  assert.equal(calls[1].opts.headers["Content-Type"], "application/pdf");
+  assert.equal(calls[1].opts.headers["X-Document-Kind"], "ticket");
+  assert.equal(calls[1].opts.body, file);
+  assert.equal(await api.downloadTripDocument("trip-1", "doc-1"), pdf);
+  assert.equal(calls[2].opts.headers.Authorization, "Bearer session-token");
+});
+
+test("api: checkout creates one idempotent order, starts Paystack with callback and retrieves payment state", async () => {
+  const { f, calls } = fakeFetch({
+    "POST /v1/orders": { status: 201, body: { orderId: "ord-1", status: "open" } },
+    "POST /v1/orders/ord-1/pay": { status: 201, body: { paymentId: "pay-1", orderId: "ord-1", status: "pending", checkoutUrl: "https://checkout.paystack.com/example" } },
+    "GET /v1/orders/ord-1": { body: { orderId: "ord-1", status: "paid", payment: { status: "captured", currency: "NGN" } } },
+  });
+  const api = createApi({ apiKey: "k", fetchImpl: f });
+  const order = await api.createOrder(["booking-1"]);
+  assert.equal(order.orderId, "ord-1");
+  assert.equal(calls[0].opts.headers["Idempotency-Key"], "ui-order-booking-1");
+  const payment = await api.payOrder("ord-1", "traveller@example.com", "https://tapi.example/app/#/trips/trip-1");
+  assert.equal(payment.checkoutUrl, "https://checkout.paystack.com/example");
+  assert.equal(calls[1].opts.headers["Idempotency-Key"], "ui-pay-ord-1");
+  assert.deepEqual(JSON.parse(calls[1].opts.body), { customerEmail: "traveller@example.com", callbackUrl: "https://tapi.example/app/#/trips/trip-1" });
+  const latest = await api.getOrder("ord-1");
+  assert.equal(latest.payment.status, "captured");
+});
+
+
+test("api: pay-first checkout uses one stable idempotency key per approval", async () => {
+  const calls = [];
+  const api = createApi({ apiKey: "test", fetchImpl: async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 201, json: async () => ({ status: "pending", checkoutUrl: "https://checkout.example" }) };
+  } });
+  const a = await api.startPrepaymentCheckout("trip-1", "item-1", "approval-1");
+  const b = await api.startPrepaymentCheckout("trip-1", "item-1", "approval-1");
+  assert.equal(a.status, "pending");
+  assert.equal(b.status, "pending");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, "/v1/trips/trip-1/items/item-1/checkout");
+  assert.equal(calls[0].init.headers["Idempotency-Key"], "ui-prepayment-approval-1");
+  assert.equal(calls[1].init.headers["Idempotency-Key"], "ui-prepayment-approval-1");
+});
+
+test("api: flight search sends explicit child and infant ages, and omits them when none", async () => {
+  const { buildPassengers } = await import("../src/api.js");
+  assert.deepEqual(buildPassengers({ adults: 2 }), { adults: 2 });
+  assert.deepEqual(buildPassengers({ adults: "2", childrenAges: ["5", "12"], infantAges: ["0"] }),
+    { adults: 2, children: 2, childrenAges: [5, 12], infants: 1, infantAges: [0] });
 });

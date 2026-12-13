@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks a commit that adds something shaped like a secret. Install once: npm run hooks:install
+node scripts/security-check.js --staged || { echo "Commit blocked: remove the secret (and rotate it if it is real)."; exit 1; }

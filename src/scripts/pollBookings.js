@@ -14,8 +14,9 @@ const db = require("../db");
 const { Bookings } = require("../repositories");
 const { getSupplier } = require("../services/supplierRegistry");
 const { pollOne } = require("../services/bookingSync");
-const { recoverOrphan } = require("../services/submissionRecovery");
+const { recoverOrphan, escalateOrphan } = require("../services/submissionRecovery");
 const { writeAuditEvent } = require("../middleware/auditLog");
+const { syncTripItemForBooking } = require("../services/tripBookingSync");
 
 const LOCK_KEY = 875309002; // "tapi:poll-bookings" — distinct from reconcile's 875309001; do not reuse
 const INTERVAL_MS = Number(process.env.BOOKING_POLL_INTERVAL_MS) || 15_000;
@@ -29,7 +30,7 @@ async function recoverPass() {
   const orphans = await Bookings.findSubmissionOrphans(ORPHAN_AFTER_MIN, 25);
   for (const booking of orphans) {
     if (stopping) break;
-    const r = await recoverOrphan(booking, { Bookings, getSupplier });
+    const r = booking.type === "flight" ? await recoverOrphan(booking, { Bookings, getSupplier }) : await escalateOrphan(booking, { Bookings });
     console.log(JSON.stringify({ event: "submission_orphan", bookingId: booking.id, supplier: booking.supplier_code, action: r.action, error: r.error }));
   }
 }
@@ -41,6 +42,10 @@ async function pass() {
   for (const booking of due) { // sequential on purpose: bounded supplier load, no self-races
     if (stopping) break;
     const r = await pollOne(booking, { Bookings, getSupplier });
+    if (r.booking) {
+      try { await syncTripItemForBooking(r.booking); }
+      catch (err) { console.error(JSON.stringify({ event: "trip_item_sync_failed", bookingId: booking.id, error: err.message })); }
+    }
     summary[r.action] = (summary[r.action] || 0) + 1;
     console.log(JSON.stringify({ event: "booking_polled", bookingId: booking.id, supplier: booking.supplier_code, action: r.action, error: r.error }));
     if (r.action === "escalated") {

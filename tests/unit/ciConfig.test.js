@@ -36,11 +36,29 @@ test("docker-compose workers and Dockerfile point at files that exist", () => {
   const compose = read("docker-compose.yml");
   for (const m of compose.matchAll(/"node", "([^"]+)"/g)) assert.ok(fs.existsSync(R(m[1])), `compose references missing ${m[1]}`);
   const docker = read("Dockerfile");
-  for (const m of docker.matchAll(/^COPY (?!--)(\S+) /gm)) for (const src of m[1].split(" ")) assert.ok(fs.existsSync(R(src)), `Dockerfile COPY missing ${src}`);
+  for (const m of docker.matchAll(/^COPY (?!--)(\S+) /gm)) for (const src of m[1].split(" ")) {
+    // web/dist is a generated build artifact, created by the dedicated web CI job
+    // and intentionally absent from a clean source checkout.
+    if (src === "web/dist" && !fs.existsSync(R(src))) {
+      assert.match(read("web/build.mjs"), /mkdirSync\(["']dist["']/);
+      continue;
+    }
+    assert.ok(fs.existsSync(R(src)), `Dockerfile COPY missing ${src}`);
+  }
   assert.match(docker, /USER node/);
 });
 
 test("secrets stay out of the image and the repo", () => {
   assert.match(read(".dockerignore"), /^\.env$/m);
   assert.match(read(".gitignore"), /^\.env$/m);
+});
+
+test("Jest setup scrubs supplier/FX settings so a developer's .env cannot break PFS-mode suites", () => {
+  const setup = read("tests/setup.js");
+  assert.match(setup, /dotenv"\)\.config\(\);[\s\S]*delete process\.env\[k\]/);
+  assert.match(setup, /LETSFG_\|TIQWA_/);
+  // the conflict it prevents: sandbox + pfs is refused by the client
+  assert.match(read("src/services/adapters/letsfgClient.js"), /sandbox requires LETSFG_AUTH_MODE=developer/);
+  // DB settings must survive the scrub
+  assert.doesNotMatch(setup.match(/for \(const k of[\s\S]*?\n}\n/)[0], /DATABASE/);
 });

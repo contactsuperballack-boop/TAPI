@@ -15,7 +15,7 @@ export function startMock({ port = 0, dist, agentAvailable = false } = {}) {
   const problem = (res, status, code, title, detail, extra = {}) => send(res, status, { code, title, detail, ...extra });
   const ev = (tripId, type, payload = {}) => db.events.unshift({ id: randomUUID(), trip_id: tripId, type, payload, created_at: new Date().toISOString() });
   const itemView = (i) => { const a = db.approvals.find((x) => x.item_id === i.id && x.status === "active" && new Date(x.expires_at) > new Date()); const fr = db.requests.filter((x) => x.item_id === i.id).at(-1); return { ...i, approval_id: a ? a.id : null, approval_expires_at: a ? a.expires_at : null, retry_approval_id: (db.approvals.find((x) => x.item_id === i.id && x.status === "consumed" && !x.bookingId && x.retryUntil && new Date(x.retryUntil) > new Date()) || {}).id || null, request_id: fr ? fr.id : null, request_status: fr ? fr.status : null, request_agent_name: fr ? fr.claimedByName || null : null, request_agent_note: fr ? fr.agentNote || null : null, request_decline_reason: fr ? fr.declineReason || null : null }; };
-  const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+  const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".png": "image/png" };
   const mail = (to, subject, token, purpose) => db.mail.push({ to, subject, token, purpose, text: `link #/${purpose === "verify" ? "verify" : "reset"}?token=${token}` });
   const missing = (t) => [!t.dateOfBirth && "dateOfBirth", !t.passport && "passportNumber", !t.nationality && "nationality"].filter(Boolean);
   const tview = (t) => ({ id: t.id, firstName: t.firstName, lastName: t.lastName, email: t.email, phone: t.phone || null, nationality: t.nationality || null, dateOfBirth: t.dateOfBirth || null, passportMasked: t.passport ? `••••••${t.passport.slice(-3)}` : null, missingForFlights: missing(t) });
@@ -250,9 +250,9 @@ export function startMock({ port = 0, dist, agentAvailable = false } = {}) {
     }
 
     // ---- search ----
-    if ((r = m(/^\/v1\/(flights|hotels)\/search$/)) && req.method === "POST") { const id = randomUUID(); db.searches[id] = { kind: r[1] === "flights" ? "flight" : "hotel", polls: 0 }; return send(res, 202, { searchId: id, status: "processing" }); }
-    if ((r = m(/^\/v1\/(flights|hotels)\/search\/([^/]+)$/))) {
-      const s = db.searches[r[2]]; s.polls++; if (s.polls < 2) return send(res, 200, { searchId: r[2], status: "processing" });
+    if ((r = m(/^\/v1\/(flights|hotels)\/search(?:\/multi)?$/)) && req.method === "POST") { const id = randomUUID(); db.searches[id] = { kind: r[1] === "flights" ? "flight" : "hotel", polls: 0 }; return send(res, 202, { searchId: id, groupId: id, status: "processing" }); }
+    if ((r = m(/^\/v1\/(flights|hotels)\/search\/(?:multi\/)?([^/]+)$/))) {
+      const s = db.searches[r[2]]; if (!s) return problem(res, 404, "NOT_FOUND", "Not found", "No such search."); s.polls++; if (s.polls < 2) return send(res, 200, { searchId: r[2], status: "processing" });
       const mk = (price, extra) => { const offerId = randomUUID(); const o = { offerId, kind: s.kind, price, currency: "USD", ...extra }; db.offers[offerId] = o; return o; };
       const offers = s.kind === "flight"
         ? [mk(486, { airline: "British Airways", stops: 0, outbound: { origin: "ABV", destination: "LHR", departure: "2026-12-10T08:15:00Z", arrival: "2026-12-10T14:40:00Z", duration: 385 }, baggage: "23kg" }),

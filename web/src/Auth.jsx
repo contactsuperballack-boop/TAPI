@@ -8,7 +8,7 @@ function Shell({ children }) {
   return (
     <main className="main authwrap">
       <div className="stack" style={{ gap: 18 }}>
-        <div className="brand auth-brand" style={{ padding: 0 }}><img className="brand-mark" src="/tapi-logo.jpeg" alt="TAPI" /><span>TAPI Travel Agent</span></div>
+        <div className="brand auth-brand" style={{ padding: 0 }}><img className="brand-mark" src="tapi-mark.svg" alt="TAPI" /><span>TAPI Travel Agent</span></div>
         {children}
       </div>
     </main>
@@ -27,8 +27,8 @@ function PasswordInput({ id, value, onChange, label = "Password", autoComplete }
   );
 }
 
-export function AuthScreen({ onSession, onApiKey, go }) {
-  const [mode, setMode] = useState("signin"); // signin | signup | forgot
+export function AuthScreen({ onSession, onApiKey, go, initialMode = "signin" }) {
+  const [mode, setMode] = useState(initialMode); // signin | signup | forgot
   const [f, setF] = useState({ email: "", password: "", firstName: "", lastName: "" });
   const [state, setState] = useState({ busy: false, error: null, notice: null });
   const [dev, setDev] = useState(false); const [key, setKey] = useState("");

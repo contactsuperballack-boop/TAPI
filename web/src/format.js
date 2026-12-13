@@ -30,9 +30,11 @@ export const ITEM_STATUS = {
   proposed: { text: "Proposed", tone: "muted" },
   selected: { text: "Needs new approval", tone: "warn" },
   approved: { text: "Approved", tone: "info" },
+  awaiting_payment: { text: "Payment required", tone: "warn" },
   agent_requested: { text: "Waiting for an agent", tone: "info" },
   agent_working: { text: "Agent is booking", tone: "info" },
   booking: { text: "Booking in progress", tone: "info" },
+  ticketing_pending: { text: "Ticket pending", tone: "warn" },
   confirmed: { text: "Confirmed", tone: "ok" },
   action_required: { text: "Action needed", tone: "warn" },
   failed: { text: "Failed", tone: "bad" },
@@ -40,6 +42,36 @@ export const ITEM_STATUS = {
   cancelled: { text: "Cancelled", tone: "muted" },
 };
 export const itemStatusMeta = (s) => ITEM_STATUS[s] || { text: s || "Unknown", tone: "muted" };
+
+// Traveller-facing explanation of the current fulfilment state. Keep ticket issuance distinct from a PNR/hold.
+export function journeyProgress(item) {
+  const status = item && item.status;
+  if (status === "cancelled") return null;
+  const stages = ["Offer saved", "Approved", "Supplier processing", "Confirmed"];
+  const index = ({ proposed: 0, selected: 0, approved: 1, awaiting_payment: 1, agent_requested: 2, agent_working: 2, booking: 2, ticketing_pending: 2, confirmed: 3, action_required: 2, reconciliation_required: 2, failed: 2 })[status] ?? 0;
+  return stages.map((label, i) => ({ label, done: i < index || status === "confirmed", current: i === index && status !== "confirmed" }));
+}
+
+export function journeyGuidance(item) {
+  const status = item && item.status;
+  const guidance = {
+    proposed: ["Not booked", "This option is saved in your trip. It is not reserved."],
+    selected: ["Review required", "The offer needs a fresh review and approval before booking."],
+    approved: ["Ready to continue", "Your approval is recorded. Continue to payment or supplier booking as indicated."],
+    awaiting_payment: ["Payment required", "Complete the secure Paystack checkout. TAPI submits the supplier booking only after payment is verified."],
+    agent_requested: ["Agent requested", "Your booking request is waiting for an agent."],
+    agent_working: ["Agent working", "An agent is handling the booking. Wait for their update."],
+    booking: ["Booking in progress", "The supplier has not yet provided final confirmation."],
+    ticketing_pending: ["Reservation held · ticket pending", "A reservation or PNR may exist, but the ticket has not been confirmed as issued."],
+    confirmed: ["Booking confirmed", "TAPI has a supplier confirmation reference for this booking."],
+    action_required: ["Action required", "The supplier requires another step. Check the booking details or contact your agent."],
+    reconciliation_required: ["Under review", "The supplier outcome is unclear. Do not submit another booking while TAPI checks it."],
+    failed: ["Booking failed", "The supplier did not accept the booking."],
+    cancelled: ["Cancelled", "This booking is recorded as cancelled."],
+  };
+  const [title, detail] = guidance[status] || [itemStatusMeta(status).text, "Check with your travel agent for the latest update."];
+  return { title, detail };
+}
 
 export const TRIP_STATUS = {
   draft: { text: "Draft", tone: "muted" }, researching: { text: "Planning", tone: "info" },
@@ -119,4 +151,31 @@ export function approvalLeft(iso, now = new Date()) {
 export function timeAgo(iso, now = new Date()) {
   const mins = Math.max(0, Math.round((now - new Date(iso)) / 60000));
   return mins < 1 ? "just now" : mins < 60 ? `${mins} min ago` : mins < 2880 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / 1440)}d ago`;
+}
+
+
+// A conservative, display-only summary of fields actually present in the stored offer payload.
+export function bookingDetailRows(item) {
+  const d = item.details || {}; const rows = [];
+  const add = (label, value) => {
+    if (value === undefined || value === null || value === "") return;
+    const v = Array.isArray(value) ? value.join(", ") : typeof value === "object" ? null : String(value);
+    if (v) rows.push([label, v]);
+  };
+  if (item.kind === "flight") {
+    add("Airline", d.airline); add("Outbound", describeLeg(d.outbound)?.summary);
+    add("Return", describeLeg(d.inbound)?.summary);
+    add("Stops", d.stops === 0 ? "Direct" : d.stops != null ? `${d.stops} stop${d.stops === 1 ? "" : "s"}` : null);
+    add("Cabin", d.cabin || d.cabinClass || d.cabin_class); add("Fare", d.fareFamily || d.fare_family);
+    add("Baggage", typeof d.baggage === "string" ? d.baggage : d.baggage ? "Included (details supplied by offer)" : null);
+  } else {
+    add("Hotel", d.hotelName || d.name); add("Location", d.address || d.location || d.city);
+    add("Stay", d.checkIn && d.checkOut ? `${formatDate(d.checkIn)} – ${formatDate(d.checkOut)}` : null);
+    add("Room", d.roomType || d.room_type); add("Board", d.boardBasis || d.board_basis);
+    add("Cancellation", typeof d.cancellationPolicy === "string" ? d.cancellationPolicy : d.cancellation_policy);
+    add("Guests", d.guests && typeof d.guests === "object" ? `${d.guests.adults || 0} adults${d.guests.children ? `, ${d.guests.children} children` : ""}` : null);
+  }
+  const expiry = d.expiresAt || d.expires_at;
+  if (expiry) { const date = new Date(expiry); add("Offer expiry", Number.isNaN(date.getTime()) ? expiry : date.toLocaleString()); }
+  return rows;
 }

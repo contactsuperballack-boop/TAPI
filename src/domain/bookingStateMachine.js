@@ -26,7 +26,7 @@ const TERMINAL_STATES = new Set(["failed", "cancelled", "refunded"]);
 // The transition table. Keys are the CURRENT status; values are the set of
 // statuses it's legal to move to. Anything not listed here is rejected.
 const TRANSITIONS = {
-  created: ["pending", "failed"],
+  created: ["pending", "failed", "reconciliation_required"],
   pending: ["processing", "ticketing_pending", "confirmed", "action_required", "price_changed", "failed", "reconciliation_required"],
   processing: ["ticketing_pending", "confirmed", "action_required", "price_changed", "failed", "reconciliation_required"],
   ticketing_pending: ["confirmed", "cancelled", "failed", "reconciliation_required"], // ticket issued -> confirmed; reservation voided/lapsed -> cancelled/failed
@@ -34,7 +34,7 @@ const TRANSITIONS = {
   price_changed: ["pending", "cancelled", "failed"], // re-quote and retry, or give up
   reconciliation_required: ["confirmed", "failed", "cancelled"], // resolved by scripts/reconcile.js or manual operator action
   confirmed: ["cancel_requested", "refund_pending"], // refund_pending direct path covers payment-only refunds without a separate cancel step
-  cancel_requested: ["cancelled", "refund_pending", "failed"], // 'failed' here means the cancellation attempt itself failed, not the booking
+  cancel_requested: ["cancelled", "refund_pending", "failed", "reconciliation_required"], // 'failed' here means the cancellation attempt itself failed, not the booking
   cancelled: ["refund_pending"],
   refund_pending: ["refunded", "refund_failed"],
   refund_failed: ["refund_pending", "reconciliation_required"], // retry, or escalate to manual reconciliation

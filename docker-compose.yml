@@ -47,5 +47,29 @@ services:
     depends_on: { migrate: { condition: service_completed_successfully } }
     restart: unless-stopped
 
+  prepayment-recovery:
+    build: .
+    command: ["node", "src/scripts/recoverPrepayments.js"]
+    env_file: [.env]
+    environment: { DATABASE_URL: "postgres://tapi:tapi@db:5432/tapi" }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+  whatsapp-inbox:
+    build: .
+    command: ["node", "src/scripts/processWhatsAppInbox.js", "--loop"]
+    env_file: [.env]
+    environment: { DATABASE_URL: "postgres://tapi:tapi@db:5432/tapi" }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+  whatsapp-messages:
+    build: .
+    command: ["node", "src/scripts/processWhatsAppMessages.js", "--loop"]
+    env_file: [.env]
+    environment: { DATABASE_URL: "postgres://tapi:tapi@db:5432/tapi" }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
 volumes:
   dbdata:

@@ -4,6 +4,12 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { startMock } from "./mock-server.mjs";
 const pw = await import("playwright").catch(() => import("/opt/npm-tools/node_modules/playwright/index.mjs"));
+
+// Staff now land on the Overview dashboard; travellers land on their trips. Normalise to the trips list.
+async function toTrips(page) {
+  await page.getByRole("heading", { name: /Your trips|Good (morning|afternoon|evening)/ }).first().waitFor();
+  if (await page.getByRole("heading", { name: "Your trips" }).count() === 0) { await page.evaluate(() => { location.hash = "#/trips"; }); await page.getByRole("heading", { name: "Your trips" }).waitFor(); }
+}
 const shots = process.argv[2] || "e2e/shots"; mkdirSync(shots, { recursive: true });
 const { server, port, db } = await startMock({ dist: new URL("../dist", import.meta.url).pathname });
 const base = `http://127.0.0.1:${port}`; const app = `${base}/app/`;
@@ -35,7 +41,7 @@ async function addFirstFlight(page) {
     await page.getByLabel("First name").fill("Ada"); await page.getByLabel("Last name").fill("Obi"); await page.getByLabel("Email").fill("ada@example.com"); await page.getByLabel("Password", { exact: true }).fill("kettle-orbit-lantern");
     assert.equal(await overflow(page) <= 0, true);
     await page.getByRole("button", { name: "Create account" }).click();
-    await page.getByRole("heading", { name: "Your trips" }).waitFor();
+    await toTrips(page);
     await page.getByText(/Confirm your email to approve and book trips/).waitFor();
     await page.getByText(/Account created/).waitFor();
     const nav = page.getByRole("navigation", { name: "Main" });
@@ -68,7 +74,7 @@ async function addFirstFlight(page) {
     const m = await mail("ada@example.com", "verify"); assert.ok(m, "verification mail exists");
     await page.goto(`${app}#/verify?token=${m.token}`);
     await page.getByRole("heading", { name: "Email confirmed" }).waitFor();
-    await page.getByRole("button", { name: "Continue" }).click(); await page.getByRole("heading", { name: "Your trips" }).waitFor();
+    await page.getByRole("button", { name: "Continue" }).click(); await toTrips(page);
     assert.equal(await page.getByText(/Confirm your email to approve and book trips/).count(), 0);
     const p2 = await ctx.newPage(); await p2.goto(`${app}#/verify?token=${m.token}`);                       // replaying the link fails
     await p2.getByText(/expired or was already used/).waitFor(); await p2.getByText(/If you already confirmed your email/).waitFor(); await p2.close();
@@ -115,7 +121,7 @@ async function addFirstFlight(page) {
     await page.getByRole("button", { name: "Save password" }).click(); await page.getByRole("heading", { name: "Password saved" }).waitFor();
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByLabel("Email").fill("ada@example.com"); await page.getByLabel("Password", { exact: true }).fill("brand-new-passphrase");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click(); await page.getByRole("heading", { name: "Your trips" }).waitFor();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click(); await toTrips(page);
   });
   await step("traveller: no page or console errors", async () => { if (errors.length) console.log("     ", JSON.stringify(errors)); assert.deepEqual(errors, []); });
   await ctx.close();
@@ -140,7 +146,7 @@ async function addFirstFlight(page) {
     await page.getByLabel("New password", { exact: true }).fill("purple-harbour-engine"); await page.getByLabel("Repeat new password").fill("purple-harbour-engine");
     await page.getByRole("button", { name: "Save password" }).click(); await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByLabel("Email").fill("sam@acme.test"); await page.getByLabel("Password", { exact: true }).fill("purple-harbour-engine");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click(); await page.getByRole("heading", { name: "Your trips" }).waitFor();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click(); await toTrips(page);
     const side = page.locator(".sidebar");
     await side.getByRole("button", { name: "Clients" }).waitFor(); assert.equal(await side.getByRole("button", { name: "Team" }).count(), 0);
     await side.getByText("Sam Agent").waitFor(); await side.getByText(/Agent · Acme Travel/).waitFor();

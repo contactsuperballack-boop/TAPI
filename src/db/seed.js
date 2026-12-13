@@ -13,9 +13,9 @@ async function main() {
   const { rawKey, client } = await ApiKeys.create({ agencyId, label: "dev seed key", env: "test" });
 
   console.log(`Agency:  ${agencyName} (${agencyId})`);
-  console.log(`API key: ${rawKey}`);
+  console.log(`API key: ${rawKey}`); // ok-to-log: one-time key shown to the operator running this setup script
   console.log(`Prefix:  ${client.keyPrefix}  (this is what's shown in listings — the full key is not recoverable)`);
-  console.log(`\nExport it: export TAPI_API_KEY=${rawKey}`);
+  console.log(`\nExport it: export TAPI_API_KEY=${rawKey}`); // ok-to-log: same one-time display
   process.exit(0);
 }
 

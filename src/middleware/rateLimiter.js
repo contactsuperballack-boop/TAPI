@@ -53,6 +53,7 @@ function rateLimit({ name, capacity, refillPerSecond, keyFn }) {
       return next(err);
     }
     if (!allowed) {
+      if (typeof res.set === "function") res.set("Retry-After", String(Math.min(3600, Math.max(1, Math.ceil(1 / (refillPerSecond || 1))))));
       return res.status(429).type("application/problem+json").json({
         type: "https://tapi.dev/errors/rate_limited",
         title: "Rate limit exceeded",
@@ -78,4 +79,14 @@ const perTenantLimiter = (opts) =>
 const perIpLimiter = (opts) =>
   rateLimit({ ...opts, keyFn: (req) => req.ip });
 
-module.exports = { rateLimit, perTenantLimiter, perIpLimiter, resetBuckets };
+// Per-person limiter: one signed-in person (or API key) cannot use up an agency's whole allowance. This matters most for
+// self-signup travellers, who all belong to one shared agency: without it a single abusive account would slow down everyone.
+const perPrincipalLimiter = (opts) =>
+  rateLimit({ ...opts, keyFn: (req) => `${(req.tenant && req.tenant.agencyId) || "-"}:${(req.principal && (req.principal.userId || req.principal.actor)) || req.ip}` });
+
+// Per-target limiter: caps how often one email address can be the target of an action (reset or verification
+// emails), so the endpoint cannot be used to flood someone's inbox from many IPs. The key is a digest, never the address.
+const perEmailLimiter = (opts) =>
+  rateLimit({ ...opts, keyFn: (req) => require("crypto").createHash("sha256").update(String((req.body && req.body.email) || "").trim().toLowerCase().slice(0, 254)).digest("hex") });
+
+module.exports = { rateLimit, perTenantLimiter, perIpLimiter, perEmailLimiter, perPrincipalLimiter, resetBuckets };
