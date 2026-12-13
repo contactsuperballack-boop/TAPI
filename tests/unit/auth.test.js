@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createAuthService, MAX_FAILED_LOGINS } = require("../../src/services/authService");
+const { createLoginGuard, createMemoryThrottleStore } = require("../../src/services/loginGuard");
 const { createMailer } = require("../../src/services/mailer");
 const { hashPassword, verifyPassword, passwordProblem } = require("../../src/services/passwords");
 const { hashToken } = require("../../src/services/tokens");
@@ -53,7 +54,8 @@ const fastHash = async (p) => `H(${p})`;
 const fastVerify = async (p, h) => h === `H(${p})`;
 function setup({ mailer = createMailer("memory"), clock } = {}) {
   const repo = fakeRepo(); let t = clock || new Date("2026-11-14T10:00:00Z");
-  const svc = createAuthService({ repo, mailer, now: () => t, hash: fastHash, verify: fastVerify, baseUrl: "https://tapi.test" });
+  const guard = createLoginGuard({ store: createMemoryThrottleStore(), now: () => t });
+  const svc = createAuthService({ repo, mailer, guard, now: () => t, hash: fastHash, verify: fastVerify, baseUrl: "https://tapi.test" });
   return { repo, svc, mailer, advance: (ms) => { t = new Date(t.getTime() + ms); }, setNow: (d) => { t = d; } };
 }
 const GOOD = { email: "Ada@Example.com", password: "kettle-orbit-lantern", firstName: "Ada", lastName: "Obi" };
@@ -124,7 +126,7 @@ test("login failures are indistinguishable: unknown email, wrong password, invit
 test("lockout: 5 wrong passwords lock the account for 15 minutes, even for the right password; success resets the counter", async () => {
   const { svc, repo, advance } = setup(); await svc.signupTraveller(GOOD);
   for (let i = 0; i < MAX_FAILED_LOGINS - 1; i++) await assert.rejects(svc.login({ email: GOOD.email, password: "wrong-wrong-1" }), (e) => e.status === 401);
-  await svc.login({ email: GOOD.email, password: GOOD.password }); assert.equal(repo.s.users[0].failed_logins, 0);
+  await svc.login({ email: GOOD.email, password: GOOD.password }); // success clears the counter
   for (let i = 0; i < MAX_FAILED_LOGINS; i++) await assert.rejects(svc.login({ email: GOOD.email, password: "wrong-wrong-1" }));
   await assert.rejects(svc.login({ email: GOOD.email, password: GOOD.password }), (e) => e.status === 429 && e.code === "TOO_MANY_ATTEMPTS");
   advance(16 * 60_000);

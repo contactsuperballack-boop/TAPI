@@ -78,6 +78,34 @@ paths:
         '400': { description: Order has no captured payment to refund }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /trips/{tripId}/items/{itemId}/checkout:
+    post:
+      summary: Reserve an approved trip offer and initialize customer prepayment (pay-first suppliers only)
+      description: Creates the reserved booking, NGN order, payment and checkout envelope atomically. Paystack initialization occurs after commit. Supplier booking is not submitted by this endpoint.
+      security: [{ agencyApiKey: [] }]
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approvalId]
+              properties:
+                approvalId: { type: string, format: uuid }
+      responses:
+        '201': { description: Checkout initialized; includes checkoutUrl and paymentDueAt }
+        '200': { description: Existing idempotent checkout returned }
+        '202': { description: Provider initialization outcome is ambiguous; reconcile by provider reference }
+        '409': { description: Approval, offer or reservation is no longer eligible for checkout }
+        '503': { description: Paystack is unavailable or not configured }
+
   /payments/webhook:
     post:
       summary: >
@@ -145,6 +173,52 @@ paths:
               schema: { $ref: '#/components/schemas/SearchAccepted' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /flights/search/multi:
+    post:
+      summary: Start concurrent flight searches across enabled suppliers
+      description: Creates one orchestration group while preserving each supplier's own search and offer identifiers. Partial supplier failures do not discard successful results.
+      security: [{ agencyApiKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FlightSearchRequest' }
+      responses:
+        '202':
+          description: Multi-supplier search accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groupId, status, suppliers, pollUrl]
+                properties:
+                  groupId: { type: string, format: uuid }
+                  status: { type: string, enum: [processing, completed, failed] }
+                  suppliers: { type: integer }
+                  pollUrl: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /flights/search/multi/{groupId}:
+    get:
+      summary: Poll a multi-supplier flight search group
+      security: [{ agencyApiKey: [] }]
+      parameters:
+        - { name: groupId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Aggregated supplier statuses and offers; prices remain in their source currencies
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  groupId: { type: string, format: uuid }
+                  status: { type: string, enum: [processing, completed, failed] }
+                  suppliers: { type: array, items: { type: object } }
+                  offers: { type: array, items: { type: object } }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /flights/search/{searchId}:
     get:

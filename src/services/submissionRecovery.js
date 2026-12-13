@@ -46,4 +46,14 @@ async function recoverOrphan(booking, { Bookings, getSupplier }) {
   return { action: "escalated", booking: escalated };
 }
 
-module.exports = { recoverOrphan };
+/** Hotels and buses: no supplier lookup by key exists, so an interrupted submission always goes to a human. */
+async function escalateOrphan(booking, { Bookings }) {
+  const escalated = await Bookings.transition(booking.id, "reconciliation_required", {
+    actor: "submission-recovery",
+    reason: `${booking.type} submission outcome unknown after interruption; check the supplier for the submission key before any retry.`,
+    metadata: { submissionKey: booking.submission_key || null },
+  });
+  return { action: "escalated", booking: escalated };
+}
+
+module.exports = { recoverOrphan, escalateOrphan };

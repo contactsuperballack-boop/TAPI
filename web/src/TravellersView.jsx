@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLoad } from "./useLoad.js";
-import { Banner, Field, Icon, Loading, Sheet, errText } from "./ui.jsx";
+import { Avatar, Banner, Chip, Field, Icon, Loading, Sheet, errText } from "./ui.jsx";
 import { Empty } from "./TripsView.jsx";
 import { ProfileForm, missingText } from "./Profile.jsx";
 
@@ -47,7 +47,7 @@ export function TravellersView({ api, onAuthError }) {
       ) : (
         <div className="grid2">{(data || []).map((t) => (
           <div className="card" key={t.id}>
-            <h2>{t.firstName} {t.lastName}</h2>
+            <div className="row between person-head"><div className="row"><Avatar name={`${t.firstName} ${t.lastName}`} /><h2>{t.firstName} {t.lastName}</h2></div>{t.missingForFlights && t.missingForFlights.length > 0 ? <Chip tone="warn">Needs details</Chip> : <Chip tone="ok">Ready to book</Chip>}</div>
             <dl className="kv" style={{ marginTop: 8 }}>
               <dt>Email</dt><dd>{t.email || "—"}</dd><dt>Phone</dt><dd>{t.phone || "—"}</dd>
               <dt>Passport</dt><dd className="num">{t.passportMasked || "Not on file"}</dd>

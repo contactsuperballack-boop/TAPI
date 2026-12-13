@@ -66,7 +66,7 @@ describe("Auth", () => {
   });
 
   test("accepts a valid API key", async () => {
-    fakeFetch({ "/api/search": { search_id: "sup_search_1" } });
+    fakeFetch({ "/flights/search/async": { search_id: "sup_search_1" } });
     const res = await request(app)
       .post("/v1/flights/search")
       .set("Authorization", `Bearer ${agencyA.apiKey}`)
@@ -98,7 +98,7 @@ describe("Search -> offer persistence -> retrieval", () => {
   let searchId;
 
   test("search accepted and persisted", async () => {
-    fakeFetch({ "/api/search": { search_id: "sup_search_2" } });
+    fakeFetch({ "/flights/search/async": { search_id: "sup_search_2" } });
     const res = await request(app)
       .post("/v1/flights/search")
       .set("Authorization", `Bearer ${agencyA.apiKey}`)
@@ -108,7 +108,7 @@ describe("Search -> offer persistence -> retrieval", () => {
   });
 
   test("polling a completed search returns persisted offers (P1-4 regression test)", async () => {
-    fakeFetch({ "/api/results/": oneOffer });
+    fakeFetch({ "/flights/results/": oneOffer });
     const first = await request(app)
       .get(`/v1/flights/search/${searchId}`)
       .set("Authorization", `Bearer ${agencyA.apiKey}`);
@@ -140,7 +140,7 @@ describe("Search -> offer persistence -> retrieval", () => {
 
 describe("Tenant isolation", () => {
   test("agency B cannot fetch agency A's search", async () => {
-    fakeFetch({ "/api/search": { search_id: "sup_search_3" } });
+    fakeFetch({ "/flights/search/async": { search_id: "sup_search_3" } });
     const created = await request(app)
       .post("/v1/flights/search")
       .set("Authorization", `Bearer ${agencyA.apiKey}`)
@@ -159,7 +159,7 @@ describe("Offer expiry", () => {
       status: "completed",
       offers: [{ offer_id: "sup_off_expired", airline: "BA", price: 500, currency: "USD", expires_at: new Date(Date.now() - 1000).toISOString() }],
     };
-    fakeFetch({ "/api/search": { search_id: "sup_search_4" }, "/api/results/": expiredOffer });
+    fakeFetch({ "/flights/search/async": { search_id: "sup_search_4" }, "/flights/results/": expiredOffer });
     const search = await request(app)
       .post("/v1/flights/search")
       .set("Authorization", `Bearer ${agencyA.apiKey}`)
@@ -185,8 +185,8 @@ describe("Offer expiry", () => {
 
 async function createFreshOffer(apiKey, searchTag) {
   fakeFetch({
-    "/api/search": { search_id: `sup_search_${searchTag}` },
-    "/api/results/": { status: "completed", offers: [{ offer_id: `sup_off_${searchTag}`, airline: "BA", price: 500, currency: "USD", expires_at: new Date(Date.now() + 3600_000).toISOString() }] },
+    "/flights/search/async": { search_id: `sup_search_${searchTag}` },
+    "/flights/results/": { status: "completed", offers: [{ offer_id: `sup_off_${searchTag}`, airline: "BA", price: 500, currency: "USD", expires_at: new Date(Date.now() + 3600_000).toISOString() }] },
   });
   const search = await request(app).post("/v1/flights/search").set("Authorization", `Bearer ${apiKey}`).send(validSearchBody);
   const polled = await request(app).get(`/v1/flights/search/${search.body.searchId}`).set("Authorization", `Bearer ${apiKey}`);

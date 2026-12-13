@@ -6,6 +6,8 @@ const { Payments, Ledger } = require("../repositories");
 const { decideSettlement, allocateAcrossBookings, toDecisionPayment } = require("../domain/settlement");
 const { runSettlement } = require("./settlementExecutor");
 const { writeAuditEvent } = require("../middleware/auditLog");
+const { OpsCases } = require("../repositories/opsCases");
+const { openForSettlementEscalation } = require("./opsCaseService");
 
 async function loadInput(orderId) {
   const { rows: pay } = await db.query(
@@ -18,6 +20,8 @@ async function loadInput(orderId) {
 
 async function escalate(payment, orderId, code, detail) {
   await writeAuditEvent({ agencyId: payment.agency_id, actor: "settlement", action: "SETTLEMENT_ESCALATION", resourceType: "payment", resourceId: payment.id, metadata: { orderId, code, detail } });
+  // ...and a person is assigned: one live case per payment and reason (re-running settlement does not spam the queue).
+  await openForSettlementEscalation({ payment, orderId, code, detail, OpsCases });
 }
 
 /** @returns {{state:string, results?:Array, escalated?:{code:string,detail:string}}} */

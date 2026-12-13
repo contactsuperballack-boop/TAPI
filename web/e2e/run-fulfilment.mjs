@@ -4,6 +4,12 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { startMock } from "./mock-server.mjs";
 const pw = await import("playwright").catch(() => import("/opt/npm-tools/node_modules/playwright/index.mjs"));
+
+// Staff now land on the Overview dashboard; travellers land on their trips. Normalise to the trips list.
+async function toTrips(page) {
+  await page.getByRole("heading", { name: /Your trips|Good (morning|afternoon|evening)/ }).first().waitFor();
+  if (await page.getByRole("heading", { name: "Your trips" }).count() === 0) { await page.evaluate(() => { location.hash = "#/trips"; }); await page.getByRole("heading", { name: "Your trips" }).waitFor(); }
+}
 const shots = process.argv[2] || "e2e/shots"; mkdirSync(shots, { recursive: true });
 const { server, port, db } = await startMock({ dist: new URL("../dist", import.meta.url).pathname });
 const base = `http://127.0.0.1:${port}`; const app = `${base}/app/`; const HOUSE = "house-1";
@@ -28,7 +34,7 @@ async function open(viewport) {
 }
 async function signIn(page, email) {
   await page.getByLabel("Email").fill(email); await page.getByLabel("Password", { exact: true }).fill(PW);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click(); await page.getByRole("heading", { name: /Your trips|Requests/ }).first().waitFor();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click(); await page.getByRole("heading", { name: /Your trips|Requests|Good (morning|afternoon|evening)/ }).first().waitFor();
 }
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 const card = (page, name) => page.getByRole("article", { name });

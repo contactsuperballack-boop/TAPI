@@ -43,8 +43,8 @@ function signWebhook(bodyObj) {
 
 async function createConfirmedFlightBooking(apiKey, tag) {
   fakeFetch({
-    "/api/search": { search_id: `sup_search_${tag}` },
-    "/api/results/": { status: "completed", offers: [{ offer_id: `sup_off_${tag}`, airline: "BA", price: 500, currency: "USD", expires_at: new Date(Date.now() + 3600_000).toISOString() }] },
+    "/flights/search/async": { search_id: `sup_search_${tag}` },
+    "/flights/results/": { status: "completed", offers: [{ offer_id: `sup_off_${tag}`, airline: "BA", price: 500, currency: "USD", expires_at: new Date(Date.now() + 3600_000).toISOString() }] },
   });
   const search = await request(app).post("/v1/flights/search").set("Authorization", `Bearer ${apiKey}`).send({ origin: "LOS", destination: "LHR", departDate: "2026-12-01", passengers: { adults: 1 } });
   const polled = await request(app).get(`/v1/flights/search/${search.body.searchId}`).set("Authorization", `Bearer ${apiKey}`);

@@ -78,7 +78,7 @@ const Identity = {
   },
   async findSession(tokenHash) {
     const { rows } = await db.query(
-      `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, s.last_used_at, u.status AS user_status, u.email_verified_at, u.full_name, u.email,
+      `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, s.last_used_at, s.created_at, u.status AS user_status, u.email_verified_at, u.full_name, u.email,
               m.role, m.agency_id, m.traveler_id, m.status AS membership_status, a.status AS agency_status, a.name AS agency_name, a.kind AS agency_kind, a.traveller_self_booking
          FROM user_sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.id=s.membership_id JOIN agencies a ON a.id=m.agency_id
         WHERE s.token_hash=$1`, [tokenHash]);

@@ -29,7 +29,7 @@ async function itemUnderReview(agent) {
   const client = (await newClient(agent)).body;
   const trip = (await request(app).post("/v1/trips").set(bearer(agent.token)).send({ title: "Review me", travelerId: client.id })).body;
   const s = await db.query(`INSERT INTO searches (agency_id, type, criteria, status) VALUES ($1,'flight','{}','completed') RETURNING id`, [A.agencyId]);
-  const o = await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at) VALUES ($1,$2,'flight','letsfg',$3,500,'USD','{}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, A.agencyId, `r-${Math.random()}`]);
+  const o = await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at) VALUES ($1,$2,'flight','letsfg',$3,500,'NGN','{}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, A.agencyId, `r-${Math.random()}`]);
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(agent.token)).send({ kind: "flight", offerId: o.rows[0].id })).body;
   await db.query(`UPDATE agent_trip_items SET status='reconciliation_required' WHERE id=$1`, [item.id]);
   return { trip, item };
@@ -91,7 +91,7 @@ test("travellers cannot resolve items under review", async () => {
 test("a spent approval with no booking id is offered for a same-key retry only inside the window", async () => {
   const agent = await staff("retry@acme.test"); const { trip, item } = await itemUnderReview(agent);
   const ins = async (minutesAgo) => (await db.query(`INSERT INTO agent_trip_approvals (agency_id, trip_id, trip_item_id, offer_id, approved_price, currency, status, expires_at, consumed_at)
-     VALUES ($1,$2,$3,'o',500,'USD','consumed', now() + interval '1 hour', now() - make_interval(mins => $4)) RETURNING id`, [A.agencyId, trip.id, item.id, minutesAgo])).rows[0].id;
+     VALUES ($1,$2,$3,'o',500,'NGN','consumed', now() + interval '1 hour', now() - make_interval(mins => $4)) RETURNING id`, [A.agencyId, trip.id, item.id, minutesAgo])).rows[0].id;
   const fresh = await ins(2);
   expect((await request(app).get(`/v1/trips/${trip.id}`).set(bearer(agent.token))).body.items[0].retry_approval_id).toBe(fresh);
   await db.query(`UPDATE agent_trip_approvals SET consumed_at = now() - interval '2 hours' WHERE id=$1`, [fresh]);
@@ -102,9 +102,9 @@ test("claim-bound writes: if a request is released and claimed by someone else, 
   const a1 = await staff("cb1@acme.test"), a2 = await staff("cb2@acme.test");
   const client = (await newClient(a1)).body; const trip = (await request(app).post("/v1/trips").set(bearer(a1.token)).send({ title: "CB", travelerId: client.id })).body;
   const s = await db.query(`INSERT INTO searches (agency_id, type, criteria, status) VALUES ($1,'flight','{}','completed') RETURNING id`, [A.agencyId]);
-  const o = await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at) VALUES ($1,$2,'flight','letsfg',$3,500,'USD','{}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, A.agencyId, `r-${Math.random()}`]);
+  const o = await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at) VALUES ($1,$2,'flight','letsfg',$3,500,'NGN','{}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, A.agencyId, `r-${Math.random()}`]);
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(a1.token)).send({ kind: "flight", offerId: o.rows[0].id })).body;
-  const ap = (await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(a1.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD", clientConsent: true, fulfilment: "agent_assisted" })).body;
+  const ap = (await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(a1.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "NGN", clientConsent: true, fulfilment: "agent_assisted" })).body;
   await request(app).post(`/v1/fulfilment/${ap.requestId}/claim`).set(bearer(a1.token));
   const staleView = await Fulfilment.get(ap.requestId, A.agencyId);                   // agent 1's view of the request
   await request(app).post(`/v1/fulfilment/${ap.requestId}/release`).set(bearer(a1.token));

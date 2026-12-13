@@ -10,6 +10,8 @@ const passengerCountsSchema = z.object({
   adults: z.number().int().min(1),
   children: z.number().int().min(0).optional(),
   infants: z.number().int().min(0).optional(),
+  childrenAges: z.array(z.number().int().min(2).max(17)).optional(),
+  infantAges: z.array(z.number().int().min(0).max(1)).optional(),
 });
 
 const flightSearchSchema = z.object({
@@ -32,6 +34,8 @@ const travelerSchema = z.object({
   passportIssueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   nationality: z.string().length(2).optional(),
   gender: z.enum(["m", "f"]).optional(),
+  title: z.enum(["mr", "ms", "mrs", "miss", "dr"]).optional(),
+  infantPassengerId: z.string().optional(),
   email: z.string().email().optional(),
   phoneNumber: z.string().optional(),
   phoneCountry: z.string().length(2).optional(),

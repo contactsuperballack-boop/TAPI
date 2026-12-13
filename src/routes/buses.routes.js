@@ -4,6 +4,7 @@ const { Searches, Offers, Bookings, BusBookingDetails, hashRequestBody } = requi
 const { requireIdempotencyKey } = require("../middleware/idempotency");
 const { Errors } = require("../domain/errors");
 const { mapBookingState, classifyBookingFailure } = require("../domain/bookingState");
+const { createBookingGuarded } = require("../services/bookingGuards");
 const { busSearchSchema, busBookingSchema, validateBody } = require("../validation/schemas");
 
 const express = require("express");
@@ -64,16 +65,17 @@ router.post("/bookings", requireIdempotencyKey, validateBody(busBookingSchema), 
     const offer = await Offers.get(offerId, req.tenant.agencyId);
     if (!offer || offer.type !== "bus") throw Errors.NotFound("Offer");
     if (new Date(offer.expires_at) < new Date()) throw Errors.OfferExpired(offer.id);
+    const supplier = getBusSupplier(offer.supplier_code); // resolve before any booking row exists
     const requestHash = hashRequestBody(req.body);
-    const { booking, isNew, hashMismatch } = await Bookings.createOrGetExisting({ agencyId: req.tenant.agencyId, offerId: offer.id, type: "bus", idempotencyKey: req.idempotencyKey, supplierCode: offer.supplier_code, travelerIds: [], correlationId: uuid(), requestHash });
+    const { booking, isNew, hashMismatch } = await createBookingGuarded(Bookings, { agencyId: req.tenant.agencyId, offerId: offer.id, type: "bus", idempotencyKey: req.idempotencyKey, supplierCode: offer.supplier_code, travelerIds: [], correlationId: uuid(), requestHash });
     if (!isNew) {
       if (hashMismatch) throw Errors.IdempotencyKeyReused(req.idempotencyKey);
       return res.status(200).json(await toBusBookingResponse(booking));
     }
-    await Bookings.transition(booking.id, "pending", { actor: "system", reason: "calling bus supplier" });
+    await Bookings.beginSubmission(booking.id, `tapi-bk-${booking.id}`, { reason: "calling bus supplier" });
     let supplierResult;
     try {
-      supplierResult = await getBusSupplier(offer.supplier_code).book(offer.supplier_offer_ref, passengers, contact, { pickupPoint, dropoffPoint });
+      supplierResult = await supplier.book(offer.supplier_offer_ref, passengers, contact, { pickupPoint, dropoffPoint });
     } catch (err) {
       const failureStatus = classifyBookingFailure(err);
       await Bookings.transition(booking.id, failureStatus, { actor: "system", reason: err.message });

@@ -16,7 +16,11 @@ const TRAVELLER_ALLOW = [
   { methods: ["GET", "POST"], re: /^\/v1\/(flights|hotels)\/search(\/|$)/ },
   { methods: ["GET"], re: /^\/v1\/travelers\/?$/ },
   { methods: ["GET", "PATCH"], re: /^\/v1\/travelers\/me\/?$/ },
-  { methods: ["GET", "POST"], re: /^\/v1\/account\/(me|logout|resend-verification)\/?$/ },
+  { methods: ["GET", "POST"], re: /^\/v1\/account\/(me|logout|logout-all|resend-verification)\/?$/ },
+  // Self-service connections. These routes require a traveller session, so they MUST be reachable by one.
+  { methods: ["POST"], re: /^\/v1\/account\/whatsapp\/link-challenge\/?$/ },
+  { methods: ["POST"], re: /^\/v1\/account\/letsfg\/(connect|disconnect|probe-search)\/?$/ },
+  { methods: ["GET"], re: /^\/v1\/account\/letsfg\/(status|tools)\/?$/ },
 ];
 function travellerMayCall(method, path) {
   const p = String(path).split("?")[0];

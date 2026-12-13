@@ -4,6 +4,18 @@
 // this review caught was in raw SQL and a mocked DB would never have found it.
 require("dotenv").config();
 
+// Test isolation: a developer's .env (copied from .env.example) sets LETSFG_ENVIRONMENT=sandbox, but these suites force
+// LETSFG_AUTH_MODE=pfs and mock fetch. The client refuses sandbox+pfs, so EVERY search returned 503 and dozens of tests
+// failed for a reason unrelated to the code under test. Supplier, FX and flag settings are dropped here; each suite sets
+// exactly the ones it needs (before it requires app.js). DATABASE_URL / TEST_DATABASE_URL are deliberately kept.
+for (const k of Object.keys(process.env)) {
+  if (/^(LETSFG_|TIQWA_|DOMESTIC_SUPPLIER|FLIGHT_SUPPLIER_CODE|FX_)/.test(k)) delete process.env[k];
+}
+
+// The default flight supplier is now LetsFG over MCP (a traveller's own connection), which refuses agency API keys with 503.
+// These suites drive the legacy PFS supplier through a mocked fetch, so they opt in to it explicitly.
+process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED = "true";
+
 // Fix for a confirmed test-environment problem: dozens of test cases
 // hitting the same tenant within one suite exhausted real rate limits
 // partway through, so later tests got 429 instead of the response they
@@ -26,6 +38,13 @@ async function resetDatabase() {
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
     for (const file of files) {
       await client.query(fs.readFileSync(path.join(dir, file), "utf8"));
+    }
+    // RLS run (DATABASE_URL_APP set): the restricted role must exist and be able to use the freshly created tables.
+    if (process.env.DATABASE_URL_APP) {
+      await client.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tapi_app') THEN CREATE ROLE tapi_app LOGIN NOBYPASSRLS PASSWORD 'tapi'; END IF; END $$;
+        GRANT USAGE ON SCHEMA public TO tapi_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO tapi_app;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO tapi_app;`);
     }
   } finally {
     client.release();
@@ -67,6 +86,7 @@ async function seedAgency(agencyName = "Test Agency") {
 async function closeDb() {
   const db = require("../src/db");
   await db.pool.end();
+  if (db.appPool) await db.appPool.end();
 }
 
 module.exports = { resetDatabase, seedAgency, closeDb, TEST_DB_URL };

@@ -9,6 +9,8 @@ const SESSION_TTL_MS = 7 * 24 * HOUR;
 const VERIFY_TTL_MS = 24 * HOUR;
 const RESET_TTL_MS = 1 * HOUR;
 const INVITE_TTL_MS = 7 * 24 * HOUR;
+// Staff (agents, admins) are signed out after this much inactivity; travellers keep the 7-day session.
+const STAFF_IDLE_MS = (Number(process.env.SESSION_STAFF_IDLE_HOURS) > 0 ? Number(process.env.SESSION_STAFF_IDLE_HOURS) : 12) * HOUR;
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
 const TOUCH_EVERY_MS = 5 * 60_000;
@@ -19,7 +21,7 @@ const bad = (detail, code = "VALIDATION_ERROR") => new ApiError(code, 400, "Inva
 const GENERIC_LOGIN = () => new ApiError("INVALID_CREDENTIALS", 401, "Sign-in failed", "Email or password is incorrect.");
 const normEmail = (e) => String(e || "").trim().toLowerCase();
 
-function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", now = () => new Date(), hash = hashPassword, verify = verifyPassword }) {
+function createAuthService({ repo, mailer, guard = null, baseUrl = "http://localhost:3000", now = () => new Date(), hash = hashPassword, verify = verifyPassword }) {
   const link = (path, token) => `${baseUrl}/app/#/${path}?token=${encodeURIComponent(token)}`;
   const needMailer = () => { if (!mailer) throw new ApiError("EMAIL_NOT_CONFIGURED", 503, "Email unavailable", "Email delivery is not configured for this deployment, so accounts cannot be created or verified yet."); };
 
@@ -66,12 +68,16 @@ function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", no
 
     async login({ email, password, membershipId, ip, userAgent }) {
       email = normEmail(email);
+      if (guard) await guard.check({ email, ip }); // 429 before any password work; same answer for known and unknown emails
       const user = EMAIL_RE.test(email) ? await repo.findUserByEmail(email) : null;
-      if (!user || !user.password_hash || user.status !== "active") { await verify(String(password || ""), "scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$" + "A".repeat(86) + "=="); throw GENERIC_LOGIN(); } // burn comparable time
-      if (user.locked_until && new Date(user.locked_until) > now()) throw new ApiError("TOO_MANY_ATTEMPTS", 429, "Too many attempts", `Too many failed sign-ins. Try again in ${LOCK_MINUTES} minutes or reset your password.`);
+      if (!user || !user.password_hash || user.status !== "active") {
+        await verify(String(password || ""), "scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$" + "A".repeat(86) + "=="); // burn the same time as a real check
+        if (guard) await guard.recordFailure({ email, ip });
+        throw GENERIC_LOGIN();
+      }
       const ok = await verify(String(password || ""), user.password_hash);
-      if (!ok) { await repo.recordFailedLogin(user.id, { max: MAX_FAILED_LOGINS, lockMinutes: LOCK_MINUTES, now: now() }); throw GENERIC_LOGIN(); }
-      await repo.resetFailedLogins(user.id);
+      if (!ok) { if (guard) await guard.recordFailure({ email, ip }); throw GENERIC_LOGIN(); }
+      if (guard) await guard.recordSuccess({ email, ip });
       const memberships = (await repo.listMemberships(user.id)).sort((a, b) => ROLE_PRIORITY[a.role] - ROLE_PRIORITY[b.role]);
       if (memberships.length === 0) throw new ApiError("NO_ACCESS", 403, "No access", "This account is not linked to any agency.");
       const m = membershipId ? memberships.find((x) => x.id === membershipId) : memberships[0];
@@ -87,6 +93,7 @@ function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", no
       const row = await repo.findSession(hashToken(raw));
       if (!row || row.revoked_at || new Date(row.expires_at) <= now()) return null;
       if (row.user_status !== "active" || row.membership_status !== "active" || row.agency_status !== "active") return null;
+      if ((row.role === "agent" || row.role === "admin") && (row.last_used_at || row.created_at) && now() - new Date(row.last_used_at || row.created_at) > STAFF_IDLE_MS) return null;
       if (!row.last_used_at || now() - new Date(row.last_used_at) > TOUCH_EVERY_MS) repo.touchSession(row.id).catch(() => {});
       return { type: "session", sessionId: row.id, userId: row.user_id, role: row.role, agencyId: row.agency_id, travelerId: row.traveler_id || null,
         emailVerified: !!row.email_verified_at, fullName: row.full_name, email: row.email, agencyName: row.agency_name, agencyKind: row.agency_kind,
@@ -95,6 +102,8 @@ function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", no
     sessionView: view,
 
     async logout(raw) { await repo.revokeSession(hashToken(raw)); },
+    // "Sign out everywhere": ends every session of this user, including the one making the request.
+    async logoutAll(userId) { await repo.revokeAllSessions(userId); },
 
     async verifyEmail(raw) {
       const userId = await repo.consumeToken({ hash: hashToken(String(raw || "")), purposes: ["verify_email"], now: now() });
@@ -134,6 +143,7 @@ function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", no
       const consumed = await repo.consumeToken({ hash: hashed, purposes: ["reset_password", "invite"], now: now() });
       if (!consumed) throw bad("This link has expired or was already used. Ask for a new one.", "INVALID_TOKEN");
       await repo.setPassword(userId, await hash(password));
+      if (guard) await guard.clearAccount({ email: user.email });
       await repo.markEmailVerified(userId); // they proved they control the inbox
       await repo.revokeAllSessions(userId);
       return { status: "password_set" };
@@ -170,4 +180,4 @@ function createAuthService({ repo, mailer, baseUrl = "http://localhost:3000", no
   };
 }
 
-module.exports = { createAuthService, MAX_FAILED_LOGINS, LOCK_MINUTES, SESSION_TTL_MS };
+module.exports = { createAuthService, MAX_FAILED_LOGINS, LOCK_MINUTES, SESSION_TTL_MS, STAFF_IDLE_MS };

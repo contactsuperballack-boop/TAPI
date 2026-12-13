@@ -41,7 +41,7 @@ async function inviteAndLogin(email, role) {
 async function seedOffer(agencyId, kind = "flight", price = 500) {
   const s = await db.query(`INSERT INTO searches (agency_id, type, criteria, status) VALUES ($1,$2,'{}','completed') RETURNING id`, [agencyId, kind]);
   const o = await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at)
-     VALUES ($1,$2,$3,'letsfg',$4,$5,'USD','{"airline":"BA"}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, agencyId, kind, `${OFFER_FLIGHT_REF}-${Math.random()}`, price]);
+     VALUES ($1,$2,$3,'letsfg',$4,$5,'NGN','{"airline":"BA"}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, agencyId, kind, `${OFFER_FLIGHT_REF}-${Math.random()}`, price]);
   return o.rows[0].id;
 }
 
@@ -69,7 +69,10 @@ test("sign-up with an existing email answers the same and creates nothing; wrong
   const a = await request(app).post("/v1/account/login").send({ email: "dup@example.com", password: "wrong-password-1" });
   const b = await request(app).post("/v1/account/login").send({ email: "nobody@example.com", password: "wrong-password-1" });
   expect(a.status).toBe(401); expect(b.status).toBe(401);
-  expect(a.body).toEqual(b.body);
+  // Non-enumeration: a wrong password and an unknown account must be indistinguishable. Error bodies legitimately carry a
+  // per-request correlationId and timestamp, so compare everything except those.
+  const strip = ({ correlationId, timestamp, ...rest }) => rest;
+  expect(strip(a.body)).toEqual(strip(b.body));
 });
 
 test("a traveller session can plan and see only their own trips; another traveller gets 404", async () => {
@@ -96,7 +99,7 @@ test("unverified travellers can plan but cannot approve; verified travellers can
   const offerId = await seedOffer(t.principal.agencyId);
   const add = await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(t.token)).send({ kind: "flight", offerId });
   expect(add.status).toBe(201);
-  const body = { confirm: true, acknowledgedPrice: 500, currency: "USD" };
+  const body = { confirm: true, acknowledgedPrice: 500, currency: "NGN" };
   const blocked = await request(app).post(`/v1/trips/${trip.id}/items/${add.body.id}/approve`).set(bearer(t.token)).send(body);
   expect(blocked.status).toBe(403); expect(blocked.body.code).toBe("EMAIL_NOT_VERIFIED");
   await request(app).post("/v1/account/resend-verification").set(bearer(t.token));
@@ -107,15 +110,20 @@ test("unverified travellers can plan but cannot approve; verified travellers can
   expect(row.approved_by_user_id).toBe(t.principal.userId); expect(row.approved_by_role).toBe("traveller"); expect(row.consent_attested).toBe(false);
 });
 
-test("agency self-booking policy: when off, a traveller cannot approve and is told their agent will book", async () => {
+test("agency self-booking policy: when off, a traveller cannot self-book; asking nothing routes to their agent, asking for automated is refused", async () => {
   const t = await signupAndLogin("policy@example.com");
   await db.query(`UPDATE agencies SET traveller_self_booking=false WHERE kind='house'`);
   try {
     const trip = (await request(app).post("/v1/trips").set(bearer(t.token)).send({ title: "T" })).body;
     const offerId = await seedOffer(t.principal.agencyId);
     const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(t.token)).send({ kind: "flight", offerId })).body;
-    const r = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD" });
-    expect(r.status).toBe(403); expect(r.body.code).toBe("SELF_BOOKING_DISABLED");
+    const approve = (extra) => request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "NGN", ...extra });
+    // Explicitly choosing the automated (self-booking) route is refused.
+    const refused = await approve({ fulfilment: "automated" });
+    expect(refused.status).toBe(403); expect(refused.body.code).toBe("SELF_BOOKING_DISABLED");
+    // Asking nothing: the traveller is told their agent will book (by design, see domain/fulfilment.resolveMode), not blocked.
+    const routed = await approve({});
+    expect(routed.status).toBe(201); expect(routed.body.fulfilment).toBe("agent_assisted"); expect(routed.body.requestId).toBeTruthy();
   } finally { await db.query(`UPDATE agencies SET traveller_self_booking=true WHERE kind='house'`); }
 });
 
@@ -132,7 +140,7 @@ test("agency staff: invite -> set password -> sign in; agents act for any client
   const trip = (await request(app).post("/v1/trips").set(bearer(agent.token)).send({ title: "For Chi", travelerId: client.body.id })).body;
   const offerId = await seedOffer(A.agencyId);
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(agent.token)).send({ kind: "flight", offerId })).body;
-  const url = `/v1/trips/${trip.id}/items/${item.id}/approve`; const body = { confirm: true, acknowledgedPrice: 500, currency: "USD" };
+  const url = `/v1/trips/${trip.id}/items/${item.id}/approve`; const body = { confirm: true, acknowledgedPrice: 500, currency: "NGN" };
   const noConsent = await request(app).post(url).set(bearer(agent.token)).send(body);
   expect(noConsent.status).toBe(400); expect(JSON.stringify(noConsent.body)).toMatch(/consent/i);
   const ok = await request(app).post(url).set(bearer(agent.token)).send({ ...body, clientConsent: true });
@@ -146,7 +154,7 @@ test("booking is refused with PROFILE_INCOMPLETE (approval untouched) when the t
   const trip = (await request(app).post("/v1/trips").set(bearer(t.token)).send({ title: "T" })).body;
   const offerId = await seedOffer(t.principal.agencyId);
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(t.token)).send({ kind: "flight", offerId })).body;
-  const ap = (await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD" })).body;
+  const ap = (await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(t.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "NGN" })).body;
   const r = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/book`).set(bearer(t.token)).set("Idempotency-Key", "k-incomplete").send({ approvalId: ap.approvalId });
   expect(r.status).toBe(400); expect(r.body.code).toBe("PROFILE_INCOMPLETE"); expect(r.body.missing).toEqual(["dateOfBirth", "passportNumber", "nationality"]);
   expect((await db.query(`SELECT status FROM agent_trip_approvals WHERE id=$1`, [ap.approvalId])).rows[0].status).toBe("active");

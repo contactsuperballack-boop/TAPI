@@ -172,3 +172,31 @@ test("provider capabilities: base class assumes nothing; the mock declares full 
   assert.deepEqual({ ...DEFAULT_PAYMENT_CAPABILITIES }, { authorizeCapture: false, partialCapture: false, partialRefund: false, void: false });
   assert.equal(new MockPaymentProvider().capabilities.authorizeCapture, true);
 });
+
+
+test("Paystack refund stays pending until the signed refund webhook confirms receipt", async () => {
+  const w = world({ status: "captured", captured_minor: 100000 });
+  w.provider.code = "paystack";
+  w.provider.getRefundReference = (key) => `REF-${key}`;
+  let requestRecord;
+  let completion;
+  let webhookFinalized = false;
+  w.Payments.recordRefundRequest = async (r) => { requestRecord = r; return r; };
+  w.Payments.updatePaystackRefundStatus = async (ref, status) => {
+    assert.equal(ref, "REF-refund:p1:0:100000");
+    assert.equal(status, "refund_processed");
+    webhookFinalized = true;
+    return { found: true, status: "processed" };
+  };
+  const originalRefund = w.provider.refund.bind(w.provider);
+  w.provider.refund = async (args) => ({ ...(await originalRefund(args)), status: "pending", refundReference: "REF-refund:p1:0:100000", refundedMinor: args.amountMinor, currency: "NGN" });
+  const action = { type: "refund", amountMinor: 100000, currency: "NGN", key: "refund:p1:0:100000" };
+  const result = await executeAction(action, w);
+  assert.equal(result.result, "in_doubt");
+  assert.equal(requestRecord.status, "processing");
+  assert.equal(requestRecord.providerRefundReference, "REF-refund:p1:0:100000");
+  assert.equal(w.payment.refunded_minor, 0, "POST /refund acceptance is not proof of receipt");
+  assert.equal(webhookFinalized, false);
+  await w.Payments.updatePaystackRefundStatus("REF-refund:p1:0:100000", "refund_processed");
+  assert.equal(webhookFinalized, true);
+});

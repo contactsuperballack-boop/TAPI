@@ -24,10 +24,21 @@ const Trips = {
   },
   async listItems(tripId, agencyId) {
     const { rows } = await db.query(
-      `SELECT i.*, a.id AS approval_id, a.expires_at AS approval_expires_at,
+      `SELECT i.*, o.supplier_code, b.status AS booking_status, b.supplier_reference AS booking_supplier_reference,
+              pc.status AS prepayment_status, pc.approval_id AS prepayment_approval_id, pc.payment_due_at, pc.amount_minor AS prepayment_amount_minor,
+              pc.currency AS prepayment_currency, pc.payment_status AS prepayment_payment_status, pc.checkout_url AS prepayment_checkout_url,
+              a.id AS approval_id, a.expires_at AS approval_expires_at,
               fr.id AS request_id, fr.status AS request_status, fr.agent_note AS request_agent_note, fr.decline_reason AS request_decline_reason,
               fr.traveller_note AS request_traveller_note, fu.full_name AS request_agent_name, rt.id AS retry_approval_id
          FROM agent_trip_items i
+         LEFT JOIN offers o ON o.id::text=i.offer_id AND o.agency_id=i.agency_id
+         LEFT JOIN bookings b ON b.id::text=i.booking_id AND b.agency_id=i.agency_id
+         LEFT JOIN LATERAL (
+           SELECT pc.*, p.status AS payment_status, p.checkout_url
+             FROM prepayment_checkouts pc JOIN payments p ON p.id=pc.payment_id
+            WHERE pc.trip_item_id=i.id AND pc.agency_id=i.agency_id
+            ORDER BY pc.created_at DESC LIMIT 1
+         ) pc ON true
          LEFT JOIN agent_trip_approvals a ON a.trip_item_id = i.id AND a.status = 'active' AND a.expires_at > now()
          LEFT JOIN LATERAL (SELECT * FROM fulfilment_requests f WHERE f.trip_item_id = i.id ORDER BY f.created_at DESC LIMIT 1) fr ON true
          LEFT JOIN users fu ON fu.id = fr.claimed_by_user_id
@@ -51,11 +62,16 @@ const Trips = {
     if (!rows[0]) throw Object.assign(new Error("Trip not found"), { code: "NOT_FOUND" });
     return rows[0];
   },
-  async setItemStatus(itemId, agencyId, status, bookingId) {
-    await db.query(
-      `UPDATE agent_trip_items SET status=$3, booking_id=COALESCE($4, booking_id), updated_at=now() WHERE id=$1 AND agency_id=$2`,
-      [itemId, agencyId, status, bookingId || null]
-    );
+  async setItemStatus(itemId, agencyId, status, bookingId, confirmationRef) {
+    return db.withTransaction(async (q) => {
+      const { rows: current } = await q.query(`SELECT status FROM agent_trip_items WHERE id=$1 AND agency_id=$2 FOR UPDATE`, [itemId, agencyId]);
+      if (!current[0]) return null;
+      const { rows } = await q.query(
+        `UPDATE agent_trip_items SET status=$3, booking_id=COALESCE($4, booking_id), confirmation_ref=COALESCE($5, confirmation_ref), updated_at=now() WHERE id=$1 AND agency_id=$2 RETURNING id, status, confirmation_ref`,
+        [itemId, agencyId, status, bookingId || null, confirmationRef || null]
+      );
+      return { ...rows[0], previousStatus: current[0].status, changed: current[0].status !== status };
+    });
   },
   async event(agencyId, tripId, type, payload) {
     await db.query(`INSERT INTO agent_trip_events (agency_id, trip_id, type, payload) VALUES ($1,$2,$3,$4)`, [agencyId, tripId, type, JSON.stringify(payload || {})]);
@@ -66,13 +82,13 @@ const Trips = {
   async bookingParties(trip, { withPassport = true } = {}) {
     if (!trip.traveler_id) return null;
     const { rows } = await db.query(
-      `SELECT t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.nationality, c.email, c.phone
+      `SELECT t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.passport_country, to_char(t.passport_expiry,'YYYY-MM-DD') AS passport_expiry, t.nationality, c.email, c.phone
          FROM travelers t LEFT JOIN customers c ON c.id = t.customer_id
         WHERE t.id=$1 AND t.agency_id=$2`, [trip.traveler_id, trip.agency_id]);
     const r = rows[0];
     if (!r) return null;
     const { passport_number_enc, id, ...rest } = r;
-    return { ...rest, passport_number: withPassport ? openPassport(r) : (r.passport_number_enc || r.passport_number ? "on-file" : null) };
+    return { ...rest, passport_number: withPassport ? openPassport(r) : (r.passport_number_enc || r.passport_number ? "on-file" : null), passport_country: r.passport_country || null, passport_expiry: r.passport_expiry || null };
   },
 };
 
@@ -122,6 +138,20 @@ Object.assign(Trips, {
   async addMessage({ agencyId, tripId, role, content, toolTrace }) {
     await db.query(`INSERT INTO agent_trip_messages (agency_id, trip_id, role, content, tool_trace) VALUES ($1,$2,$3,$4,$5)`,
       [agencyId, tripId, role, content, toolTrace ? JSON.stringify(toolTrace) : null]);
+  },
+  // Usage caps: user messages in the window, for one trip or (tripId omitted) the whole agency.
+  async countUserMessagesSince({ agencyId, tripId = null, since }) {
+    const { rows } = await db.query(
+      `SELECT COUNT(*)::int AS n FROM agent_trip_messages WHERE agency_id=$1 AND role='user' AND created_at >= $2 AND ($3::uuid IS NULL OR trip_id=$3)`,
+      [agencyId, since, tripId]);
+    return rows[0].n;
+  },
+  // Stored tool results (search offers), newest last: restores "what the assistant already showed" across turns.
+  async recentToolMessages(tripId, agencyId, limit = 6) {
+    const { rows } = await db.query(
+      `SELECT * FROM (SELECT id, role, content, tool_trace, created_at FROM agent_trip_messages WHERE trip_id=$1 AND agency_id=$2 AND role='tool' ORDER BY created_at DESC LIMIT $3) t ORDER BY created_at`,
+      [tripId, agencyId, limit]);
+    return rows;
   },
   async messages(tripId, agencyId) {
     const { rows } = await db.query(`SELECT id, role, content, tool_trace, created_at FROM agent_trip_messages WHERE trip_id=$1 AND agency_id=$2 ORDER BY created_at`, [tripId, agencyId]);

@@ -5,6 +5,7 @@ const { Searches, Offers, Bookings, HotelBookingDetails, hashRequestBody } = req
 const { requireIdempotencyKey } = require("../middleware/idempotency");
 const { Errors } = require("../domain/errors");
 const { mapBookingState, classifyBookingFailure } = require("../domain/bookingState");
+const { createBookingGuarded } = require("../services/bookingGuards");
 const { hotelSearchSchema, hotelBookingSchema, validateBody } = require("../validation/schemas");
 
 const router = express.Router();
@@ -113,8 +114,10 @@ router.post("/bookings", requireIdempotencyKey, validateBody(hotelBookingSchema)
     // Especially important here: LetsFG's own warning is that a blindly
     // retried hotel booking call double-books AND double-charges the 5%
     // reservation fee, so this needs to be airtight, not best-effort.
+    // Resolve the supplier BEFORE any booking row exists: a configuration error must not leave a half-started booking.
+    const supplier = getHotelSupplier(offer.supplier_code);
     const requestHash = hashRequestBody(req.body);
-    const { booking, isNew, hashMismatch } = await Bookings.createOrGetExisting({
+    const { booking, isNew, hashMismatch } = await createBookingGuarded(Bookings, {
       agencyId: req.tenant.agencyId,
       offerId: offer.id,
       type: "hotel",
@@ -132,9 +135,10 @@ router.post("/bookings", requireIdempotencyKey, validateBody(hotelBookingSchema)
 
     // Explicit created -> pending, same as flights.routes.js — genesis
     // record before the supplier call actually happens.
-    await Bookings.transition(booking.id, "pending", { actor: "system", reason: "calling supplier" });
+    // Submission intent is saved with the state change, BEFORE the supplier is called, so an interrupted booking is
+    // visible to recovery (it escalates to a human; hotels have no lookup-by-key).
+    await Bookings.beginSubmission(booking.id, `tapi-bk-${booking.id}`, { reason: "calling supplier" });
 
-    const supplier = getHotelSupplier(offer.supplier_code);
     let supplierResult;
     try {
       supplierResult = await supplier.book(offer.supplier_offer_ref, guests, contact);

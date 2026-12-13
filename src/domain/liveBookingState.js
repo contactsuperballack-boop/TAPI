@@ -12,7 +12,7 @@
 //   * 'needs_attention' always lands in reconciliation_required (a human owns it).
 //   * Anything unknown is treated as still in progress — silence is not success.
 
-const LIVE_STATES = ["in_progress", "ticketing_pending", "confirmed", "failed", "needs_attention"];
+const LIVE_STATES = ["in_progress", "ticketing_pending", "confirmed", "failed", "needs_attention", "cancelled"];
 const ACTIVE = ["pending", "processing", "ticketing_pending", "reconciliation_required"];
 
 /**
@@ -35,6 +35,10 @@ function decideTransition(booking, live) {
       return { to: "confirmed", supplierReference: evidence, reason: "supplier completed the booking with evidence reference" };
     case "failed":
       return { to: "failed", reason: live.failureReason || "supplier reports the booking failed" };
+    case "cancelled":
+      if (booking.status === "cancel_requested") return { to: "cancelled", reason: "supplier confirmed cancellation" };
+      if (booking.status === "confirmed") return null; // cancellation must first be explicitly requested by an operator
+      return null;
     case "needs_attention":
       if (booking.status === "reconciliation_required") return null;
       return { to: "reconciliation_required", reason: live.manualBooking ? "supplier requires human fulfilment" : "supplier outcome needs attention" };

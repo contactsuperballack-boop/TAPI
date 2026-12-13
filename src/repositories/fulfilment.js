@@ -14,28 +14,17 @@ class Rollback extends Error { constructor(reason) { super(reason); this.reason 
 const tx = async (fn) => { try { return await db.withTransaction(fn); } catch (e) { if (e instanceof Rollback) return { ok: false, reason: e.reason }; throw e; } };
 
 const Fulfilment = {
-  async get(id, agencyId) {
-    const { rows } = await db.query(
-      `SELECT ${COLS} ${FROM} WHERE f.id=$1 AND f.agency_id=$2`,
-      [id, agencyId]
-    );
-    return rows[0] || null;
-  },
+  async get(id, agencyId) { const { rows } = await db.query(`SELECT ${COLS} ${FROM} WHERE f.id=$1 AND f.agency_id=$2`, [id, agencyId]); return rows[0] || null; },
 
+  // scope: 'open' (oldest first) | 'mine' (claimed by userId) | 'done' (recent finished)
   async list(agencyId, { scope = "open", userId } = {}) {
-    const where = scope === "mine"
-      ? `f.status='claimed' AND ($2::uuid IS NULL OR f.claimed_by_user_id=$2::uuid)`
-      : scope === "done"
-        ? `f.status IN ('completed','declined','cancelled')`
-        : `f.status='open'`;
+    const where = scope === "mine" ? `f.status='claimed' AND ($2::uuid IS NULL OR f.claimed_by_user_id=$2::uuid)`
+      : scope === "done" ? `f.status IN ('completed','declined','cancelled')` : `f.status='open'`;
     const order = scope === "done" ? "f.updated_at DESC" : "f.created_at ASC";
-    const params = scope === "mine" ? [agencyId, userId || null] : [agencyId];
-    const { rows } = await db.query(
-      `SELECT ${COLS} ${FROM} WHERE f.agency_id=$1 AND ${where} ORDER BY ${order} LIMIT 100`,
-      params
-    );
+    const { rows } = await db.query(`SELECT ${COLS} ${FROM} WHERE f.agency_id=$1 AND ${where} ORDER BY ${order} LIMIT 100`, [agencyId, userId || null]);
     return rows;
   },
+
   // New request + item flips to agent_requested, atomically. The partial unique index allows only one live request per item.
   async createWithItem({ agencyId, tripId, itemId, approvalId, requestedByUserId, requestedByRole, travellerNote, approvedPrice, currency }) {
     return db.withTransaction(async (q) => {
@@ -115,12 +104,12 @@ const Fulfilment = {
   // Full details for the agent who is doing the booking. Callers must audit every use.
   async travellerDetails(travelerId, agencyId) {
     const { rows } = await db.query(
-      `SELECT t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.nationality, c.email, c.phone
+      `SELECT t.id, t.first_name, t.last_name, to_char(t.date_of_birth,'YYYY-MM-DD') AS date_of_birth, t.passport_number, t.passport_number_enc, t.passport_country, to_char(t.passport_expiry,'YYYY-MM-DD') AS passport_expiry, t.nationality, c.email, c.phone
          FROM travelers t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.id=$1 AND t.agency_id=$2`, [travelerId, agencyId]);
     const r = rows[0];
     if (!r) return null;
     const { passport_number_enc, id, ...rest } = r;
-    return { ...rest, passport_number: openPassport(r) };
+    return { ...rest, passport_number: openPassport(r), passport_country: r.passport_country || null, passport_expiry: r.passport_expiry || null };
   },
 };
 

@@ -11,6 +11,10 @@
  */
 const { randomUUID } = require('node:crypto');
 
+if (process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED !== 'true') {
+  throw new Error('Legacy LetsFG Developer API sandbox smoke is disabled. Use the PFS OAuth + MCP connection; do not enable this legacy script for normal TAPI operation.');
+}
+
 const BASE = (process.env.LETSFG_BASE_URL || 'https://letsfg.co').replace(/\/$/, '');
 const API = `${BASE}/developers/api/v1/sandbox`;
 const KEY = process.env.LETSFG_API_KEY || '';

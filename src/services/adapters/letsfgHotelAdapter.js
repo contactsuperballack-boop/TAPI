@@ -1,32 +1,16 @@
-// LetsFG hotel adapter — implements HotelSupplier against LetsFG's hotel API.
+// HISTORICAL LetsFG hotel Developer API adapter. It is retained for migration
+// compatibility only and is disabled in supplierRegistry unless an operator
+// explicitly enables LETSFG_LEGACY_DEVELOPER_API_ENABLED=true.
 //
-// CONFIRMED from LetsFG's own docs/README as of this writing:
-//   - GET /developers/api/v1/hotels/booking/<id> — poll for confirmation and
-//     pay link; "5% now, balance to the hotel."
-//   - Hotels need a card on file for search AND booking (not just booking).
-//   - Free-cancellation rates only: a small upfront charge (5%) holds the
-//     room; the remaining 95% is never charged if you cancel before the
-//     hotel's own deadline (balance_due_by) — it goes to the hotel directly
-//     via a pay_link, not through LetsFG.
-//   - "Confirm hotel rate before booking (required if rate_type=RECHECK)" —
-//     i.e. validateOffer() is conditionally required depending on rate type,
-//     not always optional.
-//   - Auth: X-API-Key header (Developer API only — no PFS/free path exists
-//     for hotels in LetsFG's public materials at time of writing; hotels
-//     appear to be Developer-API-only, unlike flights' dual-path model).
-//   - A "get guest voucher for hotel check-in" endpoint exists separately
-//     from booking confirmation.
-//   - A "cancel a hotel booking OR SIMULATE cancellation" endpoint exists —
-//     the simulate mode is useful for showing a customer what they'd get
-//     back before they commit to cancelling (T-056).
+// The current LetsFG agent guide (2026-11-21) says the same PFS OAuth Bearer
+// token used for flights also works for hotels. Hotel search requires a
+// payment method on the connected account. Booking is asynchronous: a job is
+// polled until succeeded/failed/attention; the full price is held and captured
+// only after supplier confirmation. The old 5%-reservation-fee/pay-link flow
+// is retired for bookings made after 2026-09-11.
 //
-// !! UNVERIFIED — confirm against sandbox before Sprint 2 goes live (T-062) !!
-// The exact paths for hotel destination resolution, search initiation, and
-// the book() call itself are NOT confirmed from public docs at time of
-// writing (only the booking *poll* path is). The paths below follow LetsFG's
-// established /developers/api/v1/{product}/{action} convention from the
-// flights side, but must be checked against actual sandbox responses before
-// any real booking is attempted. Do not treat book()/search() as working.
+// This legacy adapter does not implement the current MCP tool schemas and must
+// not be used as the current TAPI hotel integration.
 
 const { HotelSupplier } = require("../hotelSupplier.interface");
 const { LetsFGClient } = require("./letsfgClient");
@@ -39,11 +23,8 @@ class LetsFGHotelAdapter extends HotelSupplier {
       throw new Error("LetsFG does not currently document a hotel sandbox. Hotel requests are blocked while LETSFG_ENVIRONMENT=sandbox to prevent accidental live calls.");
     }
     if (config.authMode !== "developer") {
-      // See module header: hotels appear to be Developer-API-only. Fail
-      // loudly rather than silently trying a PFS-style call that doesn't exist.
-      throw new Error(
-        "LetsFGHotelAdapter requires LETSFG_AUTH_MODE=developer — LetsFG's public docs show no free/PFS path for hotels."
-      );
+      // This adapter is historical and only supports the paid Developer API.
+      throw new Error("Legacy LetsFGHotelAdapter requires LETSFG_AUTH_MODE=developer; use the PFS OAuth/MCP integration for current agent access.");
     }
     this.client = new LetsFGClient(config);
   }

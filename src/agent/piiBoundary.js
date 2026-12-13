@@ -3,7 +3,7 @@
 // if someone adds it to the profile later. Passport, date of birth, phone and
 // email are resolved server-side from `travelers` at booking time by id.
 
-const MODEL_VISIBLE_FIELDS = ["id", "firstName", "homeAirport", "nationality", "preferences", "loyaltyPrograms"];
+const MODEL_VISIBLE_FIELDS = ["homeAirport", "preferences"];
 const MODEL_VISIBLE_PREFS = ["cabinClass", "seatPreference", "dietary", "hotelTier", "maxLayovers"];
 
 function toModelView(traveller) {
@@ -13,10 +13,6 @@ function toModelView(traveller) {
     const prefs = {};
     for (const k of MODEL_VISIBLE_PREFS) if (view.preferences[k] !== undefined) prefs[k] = view.preferences[k];
     view.preferences = prefs;
-  }
-  if (Array.isArray(view.loyaltyPrograms)) {
-    // program names only, never account numbers
-    view.loyaltyPrograms = view.loyaltyPrograms.map((p) => (typeof p === "string" ? p : p && p.program)).filter(Boolean);
   }
   return view;
 }
@@ -36,4 +32,18 @@ function maskPassport(n) {
   return c.length <= 4 ? "••••" : `${"•".repeat(Math.max(4, c.length - 3))}${c.slice(-3)}`;
 }
 
-module.exports = { toModelView, assertNoSecrets, maskPassport, MODEL_VISIBLE_FIELDS };
+// Free text typed by a user can contain anything. Before it is stored or sent to the model, obvious identifiers are
+// replaced: emails, phone/card-like digit runs (9+ digits), and passport-like tokens. ISO dates are protected first so
+// "2026-12-15" is never mistaken for a phone number. This is data minimisation, not a guarantee: users can still type
+// identifying text in other forms, and the UI should say so.
+function redactFreeText(text) {
+  if (typeof text !== "string") return text;
+  const dates = [];
+  let t = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => { dates.push(d); return `\u0001${dates.length - 1}\u0001`; });
+  t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email removed]");
+  t = t.replace(/\b[A-Z]{1,2}\d{6,9}\b/g, "[id number removed]");
+  t = t.replace(/\+?\d[\d ().-]{7,}\d/g, (m) => (m.replace(/\D/g, "").length >= 9 ? "[number removed]" : m));
+  return t.replace(/\u0001(\d+)\u0001/g, (_, i) => dates[Number(i)]);
+}
+
+module.exports = { toModelView, assertNoSecrets, maskPassport, redactFreeText, MODEL_VISIBLE_FIELDS };

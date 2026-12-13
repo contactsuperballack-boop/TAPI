@@ -20,6 +20,7 @@ class LetsFGAdapter extends FlightSupplier {
 
   get capabilities() {
     return {
+      bookable: true,
       asyncBooking: true,
       reserveThenTicket: false,
       supportsAnswer: true,

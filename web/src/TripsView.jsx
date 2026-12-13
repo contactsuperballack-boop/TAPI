@@ -34,8 +34,8 @@ function NewTripSheet({ api, onClose, onCreated }) {
   );
 }
 
-export function Empty({ title, children, action }) {
-  return <div className="empty"><h2>{title}</h2><p style={{ margin: "0 0 14px" }}>{children}</p>{action}</div>;
+export function Empty({ title, children, action, icon = "trips" }) {
+  return <div className="empty"><span className="empty-ico"><Icon name={icon} size={26} /></span><h2>{title}</h2><p>{children}</p>{action}</div>;
 }
 
 export function TripsView({ api, go, onAuthError }) {
@@ -57,15 +57,18 @@ export function TripsView({ api, go, onAuthError }) {
           {(trips || []).map((t) => {
             const st = tripStatusMeta(t.status);
             return (
-              <button key={t.id} className="card click" onClick={() => go(`#/trips/${t.id}`)}>
+              <button key={t.id} className="card click trip-card" onClick={() => go(`#/trips/${t.id}`)}>
                 <div className="row between" style={{ alignItems: "start" }}>
-                  <div><h2>{t.title}</h2><div className="sub">{[t.origin, t.destination].filter(Boolean).join(" → ") || "Route not set"} · {dateRange(t.start_date, t.end_date)}</div></div>
+                  <div><h2>{t.title}</h2><div className="sub">{dateRange(t.start_date, t.end_date)}</div></div>
                   <Chip tone={st.tone}>{st.text}</Chip>
                 </div>
-                <div className="row wrap" style={{ marginTop: 10 }}>
-                  <span className="sub">{t.item_count} item{t.item_count === 1 ? "" : "s"}{t.confirmed_count ? ` · ${t.confirmed_count} confirmed` : ""}</span>
-                  {t.budget != null && <span className="sub num">· Budget {formatMoney(t.budget, t.currency)}</span>}
-                </div>
+                <div className="route">{[t.origin, t.destination].filter(Boolean).join(" → ") || "Route not set"}</div>
+                {t.item_count > 0 ? (
+                  <div className="stack" style={{ gap: 8 }}>
+                    <div className={`meter${t.confirmed_count === t.item_count ? " ok" : ""}`} role="img" aria-label={`${t.confirmed_count || 0} of ${t.item_count} confirmed`}><i style={{ width: `${Math.round(((t.confirmed_count || 0) / t.item_count) * 100)}%` }} /></div>
+                    <div className="progress-label"><span>{t.confirmed_count || 0} of {t.item_count} confirmed</span>{t.budget != null && <span className="num">Budget {formatMoney(t.budget, t.currency)}</span>}</div>
+                  </div>
+                ) : <div className="sub">Nothing added yet. Search flights or hotels to start.{t.budget != null ? ` Budget ${formatMoney(t.budget, t.currency)}` : ""}</div>}
               </button>
             );
           })}

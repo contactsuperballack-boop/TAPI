@@ -5,7 +5,7 @@ Date: 2026-11-18 · Baseline: `tapi-mvp-sprint9-4-integration-testing.zip` (diff
 ## How to read this
 
 Evidence levels, strongest first:
-- **RAN** — executed in this audit and passed (100 → now 196 backend unit tests, 9 frontend tests, syntax of every `.js`).
+- **RAN** — executed in this audit and passed (100 → now 216 backend unit tests, 9 frontend tests, syntax of every `.js`).
 - **READ** — source inspected, behaviour not executed.
 - **CLAIMED** — stated in a report, not confirmed here.
 - **NOT RUN** — needs PostgreSQL / network / browser that this environment lacks.
@@ -13,6 +13,16 @@ Evidence levels, strongest first:
 Classification: ✅ Implemented & verified · 🟡 Implemented, unit-tested only · 🟠 Implemented, untested · 🔴 Missing · ⚫ Architecturally unsuitable.
 
 **Environment finding:** the shipped `node_modules/` folders are empty shells (express, pg, zod, uuid, jest, supertest all fail to `require`). That, not only the network, is why Sprint 9.4 could not run the backend suite. `npm ci` on a connected host is step one. The 16 DB-backed Jest suites (`tests/*.test.js`) have not been executed by anyone in this chain.
+
+## First real run (reported by the owner, Windows 11, PostgreSQL 18, Node 24)
+This is the first evidence from outside the authoring environment, and it is the strongest evidence in this document:
+- **Migrations 001–021 applied cleanly** on a fresh PostgreSQL 18 database (previously never executed). This upgrades the migration rows from "READ" to executed, though only for the schema applying, not for the behaviour of the new repository methods.
+- **197 (was 196) backend unit tests pass** on Node 24 (CI matrix targets 20 and 22; 24 is untested by CI).
+- The server starts, `/readyz` returns 200, the web app is served, and a sign-in with an agency API key works.
+- `tests/fulfilment.test.js` 8/8 after the owner added `Fulfilment.get`. That method **is present** in the delivered package (`src/repositories/fulfilment.js`), so the owner's copy had diverged (the owner noted an unexplained file modification). Recommendation: put the project in git and diff against the zip.
+- Remaining Jest failures were **test problems, not code bugs**, both now fixed in the test code (not yet re-run):
+  1. `orders.test.js` (and, almost certainly, `flights`, `hotels`, `mobility`, `trips`) failed with 503 because the developer `.env` (copied from `.env.example`) sets `LETSFG_ENVIRONMENT=sandbox` while the suites force `LETSFG_AUTH_MODE=pfs`; the client refuses that pair. `tests/setup.js` now scrubs supplier/FX variables loaded from `.env`.
+  2. `identity.test.js`: the login non-enumeration check compared whole error bodies including per-request `correlationId`/`timestamp` (now stripped), and the self-booking test was **stale, not a product bug**: with self-booking off, an approve request with no stated preference is deliberately routed to agent-assisted fulfilment (201); only an explicit `fulfilment: "automated"` gets 403 `SELF_BOOKING_DISABLED` (`domain/fulfilment.resolveMode`, unit-tested). The test now asserts both.
 
 ## Matrix by Sprint 10 work package
 
@@ -57,6 +67,15 @@ See `audits/sprint10-r01-r16-qualification.md`: orphaned booking on pre-submissi
 
 ## Added in Sprint 10.4 (crash window + outbox)
 See `SPRINT10_0_SUPPLIER_ABSTRACTION.md` §Crash-window design.
+
+## Assistant (Sprint 11.0)
+| Area | Class | Evidence | Gap |
+|---|---|---|---|
+| Model adapter (Claude) | 🟡 | RAN (logic, scripted fake API): request/response mapping, tool-result merging, retries, error classification without key leakage, truncation rejection, timeouts | **Never run against the real Claude API.** Model id default unverified for your account. No streaming. |
+| Chat route + guardrails | 🟠 | READ + source-guard tests: redaction before storage, per-trip/agency daily caps, per-trip busy lock, usage logging (counts only), tool rows hidden from the client | Route not executed (no express/pg here). Lock is in-process only. No token/spend budget. |
+| PII at the vendor boundary | 🟡 | RAN: every request body of a full scripted conversation is checked for passport, email, phone, DOB, surname and account numbers | Free-text redaction is pattern-based; users can still type identifying text. Logs/traces not scanned. |
+| Prompt injection | 🟡 | RAN: supplier text clamped to 200 chars; nonexistent/spending tools refused; unseen offer ids refused; prompt instructs the model to treat tool results as data | Real-model behaviour unverified; defence rests mainly on the model having no money tool and a human approval gate. |
+| Cross-turn memory | 🟡 | RAN (logic): earlier offers restored from stored tool results so "propose the second one" works | DB methods (`recentToolMessages`, `countUserMessagesSince`) not run. |
 
 ## Not fixed — Sprint 10 critical path (in order)
 

@@ -1,13 +1,10 @@
-# TAPI — MVP Scaffold (Sprints 0–2)
+# TAPI — Travel Platform
 
-This is a working codebase for the vertical slice defined in the Engineering Backlog:
-agency authenticates → resolve location → search → offer → validate → book → persist →
-retrieve — for **both flights and hotels** now, via LetsFG, our first live supplier.
+TAPI is an agency- and traveller-facing travel operating platform. It combines flight/hotel discovery, trip planning, traveller profiles, approval-first booking workflows, supplier abstractions, booking status, documents and notifications. The WhatsApp channel and Human Support Desk are being built as another authenticated customer channel into the same TAPI services.
 
-It intentionally does **not** include payments/orders beyond the schema shell, CLI/MCP
-tooling beyond smoke tests, or the multi-supplier aggregation engine — those are Sprints
-3–5 and, in the aggregation engine's case, still pending the Product Owner Decision Gate.
-See `TAPI_Master_Product_Document.docx` for the full roadmap.
+The current source includes a LetsFG PFS OAuth + remote MCP connection foundation and an opt-in Duffel v2 **test-mode search-only** adapter. LetsFG MCP remains the default and search-only. Duffel live mode and booking are deliberately disabled pending test-mode booking/recovery evidence, Nigerian entity/Balance eligibility, route coverage, PSP, FX and treasury gates. Tiqwa and Nigerian domestic integrations remain scaffolds. The selected AI assistant provider is Google Gemini Developer API Free tier (`gemini-3.8-flash`); its adapter is implemented, but a server-side key, explicit Free-tier data-use acknowledgement, customer privacy/consent review and live synthetic-data smoke test remain required.
+
+Paystack is now the selected Nigerian customer-payment provider. Its backend adapter, NGN checkout, webhook verification, server-side transaction verification and asynchronous refund tracking are implemented; Paystack test-account rehearsal and the browser/device checkout experience remain rollout gates. See `docs/PAYSTACK_INTEGRATION_SPRINT_2026-11-26.md` and `GO_LIVE_CHECKLIST.md` for the current configuration and rollout gates. Historical sprint notes may describe older supplier/payment decisions; the latest implementation notes take precedence.
 
 ## What's here
 
@@ -47,12 +44,13 @@ src/
     flightSupplier.interface.js
     hotelSupplier.interface.js
     paymentProvider.interface.js
-    supplierRegistry.js      lazy, memoized construction; LetsFG (flights+hotels) + domestic scaffold
+    supplierRegistry.js      lazy, memoized construction; LetsFG MCP + opt-in Duffel test search + gated legacy/scaffold suppliers
     paymentProviderRegistry.js
     adapters/
       letsfgClient.js         shared auth/request logic
       letsfgAdapter.js         flights
-      letsfgHotelAdapter.js    hotels
+      letsfgHotelAdapter.js    legacy hotels
+      duffelFlightAdapter.js    Duffel v2 test-mode search only
       nigerianDomesticAdapter.js  scaffold only — every method throws NOT_READY
       mockPaymentProvider.js  dev/test only, not a real provider
   routes/
@@ -78,6 +76,9 @@ tests/
   orders.test.js
   mcpTools.test.js           MCP tool logic against a mocked TAPI API, no DB or MCP SDK required
 openapi.yaml                 frozen /v1 contract for everything actually implemented
+docs/FINAL_MVP_LAUNCH_SPRINT.md  final staged MVP launch plan and release gates
+docs/DUFFEL_PHASE1_IMPLEMENTATION.md  Duffel test-mode search setup and limitations
+docs/DUFFEL_INTEGRATION_GUIDE.md  original supplied Duffel integration guide
 RUNBOOK.md                  operational procedures for the states this codebase can actually produce
 GO_LIVE_CHECKLIST.md        sequenced, risk-ordered validation steps against real LetsFG credentials
 .github/workflows/ci.yml    basic CI — install, migrate, test, against a real Postgres service container
@@ -87,78 +88,80 @@ GO_LIVE_CHECKLIST.md        sequenced, risk-ordered validation steps against rea
 
 ```bash
 npm install
-cp .env.example .env        # fill in DATABASE_URL and LetsFG credentials
-npm run migrate
-npm run seed                # prints a dev API key — export it as TAPI_API_KEY
+cp .env.example .env        # set DATABASE_URL and the TAPI security keys
+npm run migrate             # applies migrations 001–028 in order
+npm run seed
 npm start
 ```
 
-Smoke test flights end to end:
+### LetsFG connection (PFS OAuth + hosted MCP)
+
+TAPI is moving to LetsFG's Programmatic Flight Search (PFS) OAuth lane and hosted MCP endpoint:
+
+- MCP URL: `https://letsfg.co/mcp`
+- OAuth approval: `https://letsfg.co/connect`
+- TAPI's initial default scope is `flights:search` only.
+- Connecting does not require a card. Hotel search requires a payment method on the connected LetsFG account; booking scopes remain disabled until TAPI's payment-ownership/commercial model is approved.
+- TAPI encrypts each user's access and rotating refresh token in PostgreSQL. Tokens are never returned to the browser.
+
+Configure the exact public callback URL and register TAPI once:
+
 ```bash
-npm run cli -- smoke-test --origin LOS --destination LHR --depart 2026-11-10
+LETSFG_OAUTH_REDIRECT_URI=https://api.example.com/v1/account/letsfg/callback
+npm run letsfg:register-oauth
 ```
 
-Hotel commands (Developer API key required — see below):
+Store the returned `LETSFG_OAUTH_CLIENT_ID` in the deployment secret/config store. Set `LETSFG_OAUTH_REDIRECT_URI` to the same exact URL and `LETSFG_OAUTH_SCOPES=flights:search`. A signed-in traveller connects from **My details → Connect LetsFG**, approves in the browser, then can inspect the tools exposed to that connection.
+
+**Important integration boundary:** this sprint implements OAuth, encrypted token refresh, the remote MCP client and live tool discovery. It does not yet map the discovered LetsFG tools into TAPI's flight/hotel supplier interfaces. The live MCP tool inventory must be inspected on a real connected account before writing that mapping. The historical Developer API adapter is disabled in the supplier registry by default. Do not create a paid Developer API billing account, call `/agents/register`, `/agents/setup-payment`, or use retired Stripe enrolment endpoints.
+
+### Enable the TAPI AI travel assistant (Gemini free tier)
+
+The in-app trip assistant uses Google's Gemini Developer API through TAPI's provider-neutral server-side adapter. The selected default is `gemini-3.8-flash`, which Google lists as supporting function calling and agent workflows. The assistant remains unavailable until a server-side `GEMINI_API_KEY`, `AGENT_MODEL_PROVIDER=gemini`, and an explicit free-tier data-use acknowledgement are configured.
+
 ```bash
-npm run cli -- hotel-search --destination Lagos --check-in 2026-12-01 --check-out 2026-12-05
-npm run cli -- hotel-poll <searchId>
-npm run cli -- hotel-book --offer <offerId> --idempotency-key <key>
-npm run cli -- hotel-booking-status <bookingId>
+AGENT_MODEL_PROVIDER=gemini
+GEMINI_API_KEY=<server-side-Google-AI-Studio-key>
+GEMINI_MODEL=gemini-3.8-flash
+GEMINI_FREE_TIER_DATA_USE_ACKNOWLEDGED=true
+AGENT_MAX_TOKENS=4096
+AGENT_HTTP_TIMEOUT_MS=25000
+AGENT_MODEL_TIMEOUT_MS=45000
 ```
 
-API-key management:
+Create the key in [Google AI Studio](https://aistudio.google.com/api-keys). Keep it in the backend secret manager only; never put it in frontend variables, browser storage, source control or chat. Restart the API after changing environment variables.
+
+**Free-tier data notice:** Google's Gemini API pricing page states that content submitted on the Free tier may be used to improve Google products. The acknowledgement flag is an operator safeguard, not a substitute for a customer-facing privacy notice, lawful basis/consent, or a data-processing review. Do not send passports, dates of birth, phone numbers, email addresses, payment details, full names or other sensitive identifiers to the Free tier. TAPI's model context is now reduced to home airport and selected travel preferences, and obvious identifiers in free text are redacted; this is data minimisation, not a guarantee that every identifying detail is removed. Use synthetic/test data until the privacy notice and customer consent flow explicitly cover this provider and Free-tier data use. See [Google Gemini API pricing and data-use terms](https://ai.google.dev/gemini-api/docs/pricing).
+
+The assistant can answer travel-planning questions, search flights through the traveller's connected LetsFG MCP account, and propose offers for review. It cannot approve, book, pay, refund or cancel anything; those tools do not exist. A connected traveller's LetsFG OAuth account is required for live flight search. Hotel search remains unavailable on the default PFS/MCP configuration until the hotel tool contract and safe test environment are verified.
+
+Check the panel's availability state before sending a test message. Missing/invalid keys, unavailable models, exhausted rate limits or supplier connection problems are real errors; the assistant must fail safely rather than invent a reply.
+
+### WhatsApp setup
+
+WhatsApp Cloud API remains disabled until Meta app credentials, a supported Graph API version, encryption keys, worker processes and agency phone-number mappings are configured. Configure `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_GRAPH_API_VERSION`, `WHATSAPP_LINK_CODE_PEPPER` and `FIELD_ENCRYPTION_KEYS` in the secret manager. Register the Meta `phone_number_id` against an agency in `whatsapp_phone_numbers` before enabling webhook ingestion. Set approved template names in `WHATSAPP_APPROVED_TEMPLATE_NAMES` only after Meta has approved those templates.
+
+Run the durable workers separately:
+
 ```bash
-npm run cli -- keys-create --label "backend service" --expires-in-days 90
-npm run cli -- keys-list
-npm run cli -- keys-revoke <clientId>
+npm run whatsapp:inbox
+npm run whatsapp:messages
 ```
 
-Orders & payments (mock provider only — see Sprint 4 below):
+The message worker invokes the configured TAPI model only when one is configured. WhatsApp replies are restricted to the 24-hour customer-service window; out-of-window templates require explicit transactional consent and an approved template. Human ownership silences AI replies.
+
+### Tests
+
 ```bash
-npm run cli -- order-create --booking <bookingId> --idempotency-key <key>
-npm run cli -- order-get <orderId>
-npm run cli -- order-pay <orderId> --idempotency-key <key>
-npm run cli -- order-refund <orderId> --idempotency-key <key>
+npm run ci
+cd web && npm test
 ```
 
-Run tests (needs a real Postgres — `bookingState.test.js` is the one exception, pure logic,
-no DB required):
-```bash
-TEST_DATABASE_URL=postgres://... npm test
-```
+Database migrations and PostgreSQL integration tests must be run only against a disposable/test database. Never point test commands at production.
 
-## ⚠️ Before this touches a real booking
+## Before any live supplier booking
 
-### Flights
-Two things in the LetsFG flight adapter are marked **unverified** in code comments and must
-be confirmed against LetsFG's sandbox before beta — this mirrors Backlog T-062/T-063/T-064
-("do not proceed on screenshots or claims alone"):
-
-1. **Auth path.** Pick one of `LETSFG_AUTH_MODE=pfs` (free, Bearer token, no unlock step)
-   or `developer` (paid credits, `unlock()` required before `book()`). Don't straddle both.
-2. **What `book()` actually returns.** LetsFG's own materials describe results including a
-   direct airline `booking_url` ("no checkout, no concierge fee") alongside — or possibly
-   instead of — a server-side booking call that returns a PNR. The adapter and routes handle
-   both shapes explicitly: a PNR maps to `confirmed`, a `booking_url` with no PNR maps to
-   `action_required` — but the actual behavior needs sandbox confirmation.
-
-### Hotels (Sprint 2 — more unverified surface area than flights)
-LetsFG's public docs confirm hotels are **more documented on the booking/poll side than the
-search/book side**. Specifically:
-
-- **CONFIRMED**: `GET /developers/api/v1/hotels/booking/<id>` for polling job status, pay
-  link, and balance-due date. Hotels are Developer-API-only (no free/PFS path) — `LETSFG_API_KEY`
-  is required. A card must be on file for search *and* booking. A rate recheck
-  (`rate_type=RECHECK`) is required before booking for at least some offers.
-- **UNVERIFIED**: the exact paths for destination resolution, search initiation, and the
-  book() call itself. `letsfgHotelAdapter.js` follows LetsFG's established
-  `/developers/api/v1/{product}/{action}` convention from the flights side, but none of these
-  three have been confirmed against a live response. **Do not attempt a real hotel booking
-  until these are checked against sandbox.**
-- The 5%-now/95%-via-pay-link payment model is LetsFG's own (Stripe-based), separate from
-  TAPI's own customer-facing payment provider (that's Sprint 4). `hotel_booking_details`
-  tracks `reservation_fee_status` and `balance_due_by` specifically so this can be
-  reconciled later without digging through raw JSON.
+TAPI's approval-first booking state machine remains authoritative. The model and WhatsApp channel cannot approve or execute a booking. Before enabling LetsFG booking scopes, the product owner must resolve who owns the LetsFG payment account/card (traveller vs. agency), how supplier settlement and reconciliation work, and how the connected account maps to a TAPI traveller. The booking adapter must then be verified against LetsFG's current PFS/MCP schemas and sandbox. A `needs_attention` / `attention` outcome is not a failure and must never be retried as a second booking.
 
 ## Corrections applied (pre-hardening review, before Sprint 2)
 
@@ -304,14 +307,7 @@ still an open Product Owner Decision Gate item.
   `ORDER_SERVICE_FEE_FLAT`), not hardcoded — same "commercial judgment call belongs in config,
   not code" principle as market tiering. Defaults to 0 (pure cost-through) so nothing charges
   a markup nobody agreed to. Verified directly with `node -e` before wiring into routes.
-- **Payment provider abstraction** (`src/services/paymentProvider.interface.js`,
-  `adapters/mockPaymentProvider.js`) — no real provider (Paystack/Flutterwave/Stripe) has
-  cleared the Decision Gate yet, so this follows the same pattern as the domestic supplier and
-  market tiering: build the interface, plug in a real adapter later without touching route
-  code. `MockPaymentProvider` is dev/test only, does not move real money, and is clearly
-  labeled as such everywhere it appears. Its HMAC webhook-signature scheme is NOT any real
-  provider's actual scheme — verified working with `node -e` (valid sig accepted, invalid
-  rejected, missing rejected) before it went anywhere near a route.
+- **Payment provider abstraction** (`src/services/paymentProvider.interface.js`) with the local `MockPaymentProvider` and selected `PaystackPaymentProvider` (`src/services/adapters/paystackPaymentProvider.js`). Paystack is explicitly enabled with server-side test credentials; the mock remains the safe default. Paystack uses NGN minor units, signed webhooks, server-side transaction verification and asynchronous refund references. See `docs/PAYSTACK_INTEGRATION_SPRINT_2026-11-26.md` for setup and the remaining external validation gates.
 - **Orders** (`routes/orders.routes.js`) — `POST /v1/orders` builds an order from one or more
   *confirmed* bookings only (a booking that's still `pending`/`action_required` can't be
   invoiced), rejects a booking already attached to another order, and is idempotent via the
@@ -382,9 +378,7 @@ was a gap.
   the new `RUNBOOK.md` for the actual procedure. No automated worker, no supplier-status
   polling loop, no dead-letter handling, no alerting. The state is correctly detected; nothing
   automated resolves it yet.
-- **Payment provider maturity** — still `MockPaymentProvider`. Real provider integration,
-  provider event deduplication, and durable payment-state transitions under provider/network
-  failure all remain open.
+- **Payment provider maturity** — Paystack adapter is implemented, but test-account checkout, live webhook delivery, refund reconciliation, PSP settlement and end-to-end UI/device validation remain outstanding. The mock remains the default until explicit configuration.
 - **CI, monitoring, alerting, backup/restore verification** — a basic CI workflow
   (`.github/workflows/ci.yml`) and operational runbook (`RUNBOOK.md`) are now added; real APM,
   alerting, and a tested backup/restore procedure are not — those need infrastructure decisions
@@ -837,22 +831,6 @@ curl -X POST http://localhost:8525/v1/buses/search \
 
 The mock supplier is intentionally a development adapter. Before real bookings, implement a production `BusSupplier` adapter and verify supplier-specific search, seat-hold, booking, cancellation, and reconciliation semantics in sandbox credentials.
 
-## LetsFG sandbox end-to-end smoke test
+## Legacy LetsFG Developer API sandbox smoke test
 
-The flight sandbox mirrors the documented Developer API booking lifecycle and does not hold or charge money. The smoke test uses synthetic passenger data and calls only `/developers/api/v1/sandbox/*`.
-
-```bash
-# Keep this environment explicit. The sandbox supports calls without a key.
-LETSFG_ENVIRONMENT=sandbox npm run letsfg:sandbox-smoke
-
-# Exercise deterministic supplier scenarios:
-LETSFG_ENVIRONMENT=sandbox LETSFG_SANDBOX_SCENARIO=price_change npm run letsfg:sandbox-smoke
-LETSFG_ENVIRONMENT=sandbox LETSFG_SANDBOX_SCENARIO=extra npm run letsfg:sandbox-smoke
-LETSFG_ENVIRONMENT=sandbox LETSFG_SANDBOX_SCENARIO=seller_failed npm run letsfg:sandbox-smoke
-LETSFG_ENVIRONMENT=sandbox LETSFG_SANDBOX_SCENARIO=needs_attention npm run letsfg:sandbox-smoke
-LETSFG_ENVIRONMENT=sandbox LETSFG_SANDBOX_SCENARIO=payment_declined npm run letsfg:sandbox-smoke
-```
-
-Optional settings: `LETSFG_API_KEY` (must be the current valid key if supplied), `LETSFG_SANDBOX_SPEED=fast|realistic`, `LETSFG_WANT_SEAT=true`, `LETSFG_SMOKE_ORIGIN=LOS`, `LETSFG_SMOKE_DESTINATION=LHR`, `LETSFG_SMOKE_DATE=YYYY-MM-DD`, `LETSFG_SMOKE_POLL_MS=5000`, and `LETSFG_SMOKE_MAX_WAIT_MS=180000`. The default passenger is synthetic and must never be replaced with a real customer's passport data in a smoke test.
-
-A successful `success` scenario must finish in `completed` with a sandbox PNR. `seller_failed` must finish in `needs_attention` with `manual_booking=true`; do not open another booking in that state. `payment_declined`, `payment_method_required`, and `temporarily_unavailable` are expected start-call refusals and are reported as expected outcomes. Run scenarios one at a time. This script tests the supplier contract directly; it does not replace the TAPI API + PostgreSQL + browser integration suite.
+The historical `letsfg:sandbox-smoke` script exercises the retired Developer API sandbox contract. It is disabled unless `LETSFG_LEGACY_DEVELOPER_API_ENABLED=true` is explicitly set. It is **not** the current TAPI integration path and must not be enabled for normal development or production. The current path is the PFS OAuth + hosted MCP connection documented above. Do not create a paid Developer API billing account or use `/agents/register` / `/agents/setup-payment` to run this script.

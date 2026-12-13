@@ -30,6 +30,11 @@ function redactTraveler(traveler) {
     lastName: traveler.lastName ? redactString(traveler.lastName) : undefined,
     dateOfBirth: traveler.dateOfBirth ? REDACT : undefined,
     passportNumber: traveler.passportNumber ? REDACT : undefined,
+    passportCountry: traveler.passportCountry ? REDACT : undefined,
+    passportExpiry: traveler.passportExpiry ? REDACT : undefined,
+    passportIssueDate: traveler.passportIssueDate ? REDACT : undefined,
+    email: traveler.email ? redactString(traveler.email) : undefined,
+    phoneNumber: traveler.phoneNumber ? REDACT : undefined,
     nationality: traveler.nationality, // low sensitivity, kept for supplier-coverage debugging
   };
 }
@@ -77,7 +82,7 @@ function redactBookingAuditPayload(payload) {
 // once real LetsFG response shapes are confirmed (see GO_LIVE_CHECKLIST.md)
 // and a precise, shape-specific redactor can replace this.
 const PII_KEY_PATTERN =
-  /(first.?name|last.?name|full.?name|given.?name|family.?name|guest.?name|passenger.?name|traveler.?name|date.?of.?birth|\bdob\b|passport|national.?id|\bssn\b|social.?security|e.?mail|phone|address|card.?number|card.?holder|\bcvv\b|\bcvc\b|account.?number|\biban\b|\bswift\b)/i;
+  /(first.?name|last.?name|full.?name|given.?name|family.?name|guest.?name|passenger.?name|traveler.?name|date.?of.?birth|\bdob\b|passport|national.?id|\bssn\b|social.?security|e.?mail|phone|address|card.?number|card.?holder|\bcvv\b|\bcvc\b|account.?number|unique.?identifier|document.?number|\biban\b|\bswift\b)/i;
 
 function redactSupplierResponsePayload(value, keyHint = null, depth = 0) {
   if (depth > 10) return value; // guard against pathological/circular nesting in an unverified shape

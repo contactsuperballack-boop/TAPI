@@ -35,7 +35,7 @@ function failureMessage(c) {
 // errors that PROVE it: a supplier 4xx refusal, a known conflict code, or TAPI's own pre-flight validation. Anything
 // else (timeouts, 5xx, dropped connections, and unexpected exceptions such as a parse error AFTER the supplier
 // replied) is ambiguous, because the supplier may have booked. Ambiguous -> reconciliation, never a blind retry.
-const DEFINITIVE_BOOKING_CODES = new Set(["SUPPLIER_REJECTED", "SOLD_OUT", "OFFER_EXPIRED", "PRICE_CHANGED", "VALIDATION_FAILED"]);
+const DEFINITIVE_BOOKING_CODES = new Set(["SUPPLIER_REJECTED", "SUPPLIER_RATE_LIMITED", "SOLD_OUT", "OFFER_EXPIRED", "PRICE_CHANGED", "VALIDATION_FAILED"]);
 function classifyBookingOutcome(err) {
   const code = err && err.code;
   if (DEFINITIVE_BOOKING_CODES.has(code)) return "failed";

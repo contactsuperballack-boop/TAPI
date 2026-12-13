@@ -4,6 +4,12 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { startMock } from "./mock-server.mjs";
 const pw = await import("playwright").catch(() => import("/opt/npm-tools/node_modules/playwright/index.mjs"));
+
+// Staff now land on the Overview dashboard; travellers land on their trips. Normalise to the trips list.
+async function toTrips(page) {
+  await page.getByRole("heading", { name: /Your trips|Good (morning|afternoon|evening)/ }).first().waitFor();
+  if (await page.getByRole("heading", { name: "Your trips" }).count() === 0) { await page.evaluate(() => { location.hash = "#/trips"; }); await page.getByRole("heading", { name: "Your trips" }).waitFor(); }
+}
 const shots = process.argv[2] || "e2e/shots"; mkdirSync(shots, { recursive: true });
 
 const { server, port, db } = await startMock({ dist: new URL("../dist", import.meta.url).pathname });
@@ -11,14 +17,14 @@ const base = `http://127.0.0.1:${port}/app/`;
 const browser = await pw.chromium.launch();
 const results = [];
 let current = null;
-const step = async (name, fn) => { try { await fn(); results.push(["ok", name]); console.log("ok  ", name); } catch (e) { results.push(["FAIL", name]); console.log("FAIL", name, "\n     ", e.message.split("\n")[0]); if (current) await current.screenshot({ path: `${shots}/FAIL-${name.replace(/[^a-z0-9]+/gi, "-").slice(0, 50)}.png` }).catch(() => {}); } };
+const step = async (name, fn) => { try { await fn(); results.push(["ok", name]); console.log("ok  ", name); } catch (e) { results.push(["FAIL", name]); console.log("FAIL", name, "\n     ", e.message.split("\n").slice(0, 6).join(" | ")); if (current) await current.screenshot({ path: `${shots}/FAIL-${name.replace(/[^a-z0-9]+/gi, "-").slice(0, 50)}.png` }).catch(() => {}); } };
 
 async function session(viewport, tag) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
   const page = await ctx.newPage(); current = page; page.setDefaultTimeout(8000); const errors = [];
   page.on("pageerror", (e) => errors.push(e.message)); // the browser logs every non-2xx response; 401 (bad key) and 409 (blocked booking) are triggered on purpose
   page.on("console", (m) => m.type() === "error" && !/status of (401|409|502)/.test(m.text()) && errors.push(m.text()));
-  await page.goto(base);
+  await page.goto(base + "#/signin");
 
   await step(`${tag}: rejects a bad key, accepts a good one`, async () => {
     await page.getByText("Developer access with an agency API key").click();
@@ -26,7 +32,7 @@ async function session(viewport, tag) {
     await page.getByText("That API key was not accepted.").waitFor();
     await page.screenshot({ path: `${shots}/${tag}-1-connect-error.png` });
     await page.getByLabel("Agency API key").fill("good-key"); await page.getByRole("button", { name: "Use API key" }).click();
-    await page.getByRole("heading", { name: "Your trips" }).waitFor();
+    await toTrips(page);
   });
   await step(`${tag}: empty state, then create a trip`, async () => {
     await page.getByText("No trips yet").waitFor(); await page.screenshot({ path: `${shots}/${tag}-2-empty.png` });
@@ -65,7 +71,7 @@ async function session(viewport, tag) {
     await page.screenshot({ path: `${shots}/${tag}-5-plan.png`, fullPage: true });
   });
   await step(`${tag}: approve sheet shows the exact price; approving does not book`, async () => {
-    await page.getByRole("article", { name: "British Airways flight" }).getByRole("button", { name: "Review and approve" }).click();
+    await page.getByRole("article", { name: "British Airways flight" }).getByRole("button", { name: /Review booking|Review and approve again/ }).click(); await page.getByRole("button", { name: /Continue to approval/ }).click();
     await page.getByRole("dialog").getByText("$486").first().waitFor();
     await page.screenshot({ path: `${shots}/${tag}-6-approve.png` });
     await page.getByRole("button", { name: "Approve $486" }).click();
@@ -99,20 +105,20 @@ async function session(viewport, tag) {
   });
   await step(`${tag}: a price increase stops the booking, explains it, and offers re-approval at the new price`, async () => {
     const card = page.getByRole("article", { name: "Lufthansa flight" });
-    await card.getByRole("button", { name: "Review and approve" }).click(); await page.getByRole("button", { name: "Approve $540" }).click();
+    await card.getByRole("button", { name: /Review booking|Review and approve again/ }).click(); await page.getByRole("button", { name: /Continue to approval/ }).click(); await page.getByRole("button", { name: "Approve $540" }).click();
     await page.getByText(/Approved\. You can now book/).waitFor();
     await card.getByRole("button", { name: "Book now" }).click();
     await page.getByText(/The price went up to \$605\. Nothing was booked/).waitFor();
     await page.screenshot({ path: `${shots}/${tag}-9-price-up.png`, fullPage: true });
     await card.getByText("Needs new approval").waitFor();
-    await card.getByRole("button", { name: "Review and approve" }).click();
+    await card.getByRole("button", { name: /Review booking|Review and approve again/ }).click(); await page.getByRole("button", { name: /Continue to approval/ }).click();
     await page.getByRole("dialog").getByText("$605").first().waitFor();
     await page.getByRole("button", { name: "Close" }).click();
   });
   await step(`${tag}: a booking we cannot confirm is held for review (never re-approvable) and can be retried safely without double booking`, async () => {
     const hotel = page.getByRole("article", { name: "Kensington Court Hotel" });
     db.items.find((i) => i.kind === "hotel").details.simulate = "unconfirmed_once"; db.bookingsMade = 0;
-    await hotel.getByRole("button", { name: "Review and approve" }).click(); await page.getByRole("button", { name: "Approve $640" }).click(); await page.getByText(/Approved\. You can now book/).waitFor();
+    await hotel.getByRole("button", { name: /Review booking|Review and approve again/ }).click(); await page.getByRole("button", { name: /Continue to approval/ }).click(); await page.getByRole("button", { name: "Approve $640" }).click(); await page.getByText(/Approved\. You can now book/).waitFor();
     await hotel.getByRole("button", { name: "Book now" }).click();
     await page.getByText(/We could not confirm this booking yet/).first().waitFor();
     await hotel.getByText("Under review", { exact: true }).waitFor(); await page.getByText("Needs attention").first().waitFor();
@@ -125,7 +131,7 @@ async function session(viewport, tag) {
   await step(`${tag}: after the retry window, only a person can close it out; saying it was booked needs the supplier reference`, async () => {
     const lh = page.getByRole("article", { name: "Lufthansa flight" });
     db.items.find((i) => i.details.airline === "Lufthansa").details.simulate = "unconfirmed_once";
-    await lh.getByRole("button", { name: "Review and approve" }).click(); await page.getByRole("button", { name: "Approve $605" }).click(); await page.getByText(/Approved\. You can now book/).waitFor();
+    await lh.getByRole("button", { name: /Review booking|Review and approve again/ }).click(); await page.getByRole("button", { name: /Continue to approval/ }).click(); await page.getByRole("button", { name: "Approve $605" }).click(); await page.getByText(/Approved\. You can now book/).waitFor();
     await lh.getByRole("button", { name: "Book now" }).click(); await lh.getByText("Under review", { exact: true }).waitFor();
     for (const a of db.approvals) if (a.retryUntil) a.retryUntil = new Date(Date.now() - 1000).toISOString();     // the window passes
     await page.reload(); await lh.getByText("Under review", { exact: true }).waitFor();
@@ -144,6 +150,21 @@ async function session(viewport, tag) {
     await page.getByRole("tab", { name: "Activity" }).click();
     await page.getByText("Booking stopped before any charge").waitFor();
     await page.screenshot({ path: `${shots}/${tag}-11-activity.png` });
+  });
+  await step(`${tag}: savings tab builds a plan, shows it, and checks in`, async () => {
+    await page.getByRole("tab", { name: "Savings" }).click();
+    await page.getByLabel("Amount (USD)").first().fill("1200");
+    await page.getByLabel("Description").first().fill("Return flights");
+    await page.getByLabel("Already saved").fill("300");
+    await page.getByLabel("Departure date").fill("2027-10-16");
+    await page.getByRole("button", { name: "Save plan" }).click();
+    await page.getByText("Savings plan saved.").waitFor();
+    await page.getByText("Bucket A:").waitFor();
+    await page.getByText(/not financial advice/).first().waitFor();
+    await page.getByLabel("Saved now (USD)").fill("400");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    await page.getByText(/you have/).waitFor();
+    await page.screenshot({ path: `${shots}/${tag}-savings.png`, fullPage: true });
   });
   await step(`${tag}: no page or console errors`, async () => { if (errors.length) console.log("     ", JSON.stringify(errors)); assert.deepEqual(errors, []); });
   await ctx.close();

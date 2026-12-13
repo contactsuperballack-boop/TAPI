@@ -1,5 +1,6 @@
 // Agency team management (admin only). Staff are people who act on behalf of the agency's clients.
 const express = require("express");
+const { rejectUnknown } = require("../middleware/bodyGuard");
 const { Identity } = require("../repositories/identity");
 const { getAuthService } = require("../services/authContainer");
 const { ApiError, Errors } = require("../domain/errors");
@@ -14,7 +15,7 @@ router.get("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.post("/", async (req, res, next) => {
+router.post("/", rejectUnknown(["email", "fullName", "role"]), async (req, res, next) => {
   try {
     const b = req.body || {};
     const out = await getAuthService().inviteStaff({ agencyId: req.tenant.agencyId, email: b.email, fullName: b.fullName, role: b.role });
@@ -22,7 +23,7 @@ router.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.patch("/:membershipId", async (req, res, next) => {
+router.patch("/:membershipId", rejectUnknown(["status"]), async (req, res, next) => {
   try {
     const status = req.body && req.body.status;
     if (!["active", "disabled"].includes(status)) throw new ApiError("VALIDATION_ERROR", 400, "Invalid request", "status must be active or disabled");

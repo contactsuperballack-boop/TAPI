@@ -1,9 +1,11 @@
 const express = require("express");
 const helmet = require("helmet");
+const { bodyGuard } = require("./middleware/bodyGuard");
+const { responseGuard } = require("./middleware/responseGuard");
 const cors = require("cors");
 const { errorHandler } = require("./middleware/errorHandler");
 const { requireRole, authenticate } = require("./middleware/auth");
-const { perIpLimiter, perTenantLimiter } = require("./middleware/rateLimiter");
+const { perIpLimiter, perTenantLimiter, perPrincipalLimiter } = require("./middleware/rateLimiter");
 const { auditMutations } = require("./middleware/auditLog");
 const { requestContext } = require("./middleware/requestContext");
 const { requestTimeout } = require("./middleware/requestTimeout");
@@ -13,17 +15,26 @@ const busRoutes = require("./routes/buses.routes");
 const mobilityRoutes = require("./routes/mobility.routes");
 const authRoutes = require("./routes/auth.routes");
 const orderRoutes = require("./routes/orders.routes");
+const fxRoutes = require("./routes/fx.routes");
+const treasuryRoutes = require("./routes/treasury.routes");
 const tripRoutes = require("./routes/trips.routes");
 const accountRoutes = require("./routes/account.routes");
 const staffRoutes = require("./routes/staff.routes");
 const fulfilmentRoutes = require("./routes/fulfilment.routes");
 const travelerRoutes = require("./routes/travelers.routes");
 const paymentWebhookRoutes = require("./routes/payments.routes");
+const whatsappRoutes = require("./routes/whatsapp.routes");
+const duffelWebhookRoutes = require("./routes/duffelWebhook.routes");
+const supportDeskRoutes = require("./routes/supportDesk.routes");
+const opsRoutes = require("./routes/ops.routes");
 const db = require("./db");
 const path = require("path");
 const { getSupplierHealth } = require("./services/supplierRegistry");
+const { getPaymentProvider } = require("./services/paymentProviderRegistry");
 
-// Fail at startup, not on the first request, when a production secret is missing.
+// Fail at startup, not on the first payment request, when production payment
+// configuration is missing or the mock provider has accidentally been selected.
+if (process.env.PAYMENT_PROVIDER === "paystack" || process.env.NODE_ENV === "production") getPaymentProvider();
 if (process.env.NODE_ENV === "production") { require("./services/internalAuth").getServiceToken(); require("./services/fieldCrypto").getFieldCrypto(); }
 
 const app = express();
@@ -37,9 +48,14 @@ app.use(requestContext); // correlation ID + structured request logging (Master 
 app.use(requestTimeout(Number(process.env.REQUEST_TIMEOUT_MS) || 30_000));
 
 app.get("/healthz", (req, res) => res.json({ status: "ok" }));
-app.use("/console", express.static(path.join(__dirname, "../console")));
+// The developer console keeps an API key in browser storage, so it is off in production unless ENABLE_DEV_CONSOLE=true.
+if (process.env.NODE_ENV !== "production" || process.env.ENABLE_DEV_CONSOLE === "true") app.use("/console", express.static(path.join(__dirname, "../console")));
 // TAPI Agent web UI (built with `cd web && npm run build`). Hash-routed single page, so no catch-all route needed.
-app.use("/app", express.static(path.join(__dirname, "../web/dist")));
+// Hashed bundle files (app-XXXX.js/css, chunks/*) never change, so browsers may keep them for a year; index.html and the
+// unhashed logo files are always revalidated so a deploy shows up immediately.
+app.use("/app", express.static(path.join(__dirname, "../web/dist"), {
+  setHeaders(res, filePath) { res.setHeader("Cache-Control", /-[A-Z0-9]{8}\.(js|css)$/.test(filePath) ? "public, max-age=31536000, immutable" : "no-cache"); },
+}));
 
 // Real readiness check (Master Spec §19: "Health/readiness endpoints") —
 // distinct from /healthz (process is up) vs /readyz (dependencies are up).
@@ -54,9 +70,10 @@ app.get("/readyz", async (req, res) => {
     // of degraded-but-not-fully-down condition a readiness check should
     // report, even though it doesn't fail the check outright (TAPI itself
     // is still up and can still serve requests for other suppliers/verticals).
-    res.json({ status: "ready", database: "connected", suppliers: getSupplierHealth() });
+    // Public: only "ready". Supplier circuit-breaker detail is for operators (READYZ_DETAILS=true), not the internet.
+    res.json(process.env.READYZ_DETAILS === "true" ? { status: "ready", database: "connected", suppliers: getSupplierHealth() } : { status: "ready" });
   } catch (err) {
-    res.status(503).json({ status: "not_ready", database: "unreachable", detail: err.message });
+    res.status(503).json({ status: "not_ready" }); // no err.message: it can contain hostnames and connection details
   }
 });
 
@@ -66,8 +83,14 @@ app.get("/readyz", async (req, res) => {
 // `authenticate`: the provider calls this, not an agency; it's protected by
 // signature verification instead (see routes/payments.routes.js).
 app.use("/v1/payments", express.raw({ type: "application/json" }), paymentWebhookRoutes);
+// Meta signs the exact wire bytes. Mount before express.json(), just like payment webhooks.
+app.use("/webhooks/whatsapp", express.raw({ type: "application/json", limit: "1mb" }), whatsappRoutes);
+// Duffel signs timestamp + exact raw bytes; verify and persist before JSON parsing.
+app.use("/webhooks/duffel", express.raw({ type: "application/json", limit: "1mb" }), duffelWebhookRoutes);
 
-app.use(express.json());
+app.use(express.json({ limit: "100kb" })); // explicit: no endpoint here needs a larger JSON body
+app.use(bodyGuard());     // prototype-pollution keys, absurd nesting, runaway strings
+app.use(responseGuard()); // secret-bearing field names never leave the server
 
 // Global per-IP guard against brute-forcing API keys or hammering
 // unauthenticated endpoints — runs BEFORE `authenticate`, so cycling through
@@ -86,13 +109,17 @@ app.use("/v1/account", accountRoutes);
 app.use("/v1/auth", authenticate, requireRole("admin"), perTenantLimiter({ name: "auth-keys", capacity: 10, refillPerSecond: 0.2 }), auditMutations, authRoutes);
 app.use("/v1/fulfilment", authenticate, requireRole("admin", "agent"), perTenantLimiter({ name: "fulfilment", capacity: 60, refillPerSecond: 2 }), auditMutations, fulfilmentRoutes);
 app.use("/v1/staff", authenticate, requireRole("admin"), perTenantLimiter({ name: "staff", capacity: 20, refillPerSecond: 1 }), auditMutations, staffRoutes);
-app.use("/v1/flights", authenticate, perTenantLimiter({ name: "flights", capacity: 30, refillPerSecond: 3 }), auditMutations, flightRoutes);
-app.use("/v1/hotels", authenticate, perTenantLimiter({ name: "hotels", capacity: 30, refillPerSecond: 3 }), auditMutations, hotelRoutes);
+app.use("/v1/flights", authenticate, perTenantLimiter({ name: "flights", capacity: 30, refillPerSecond: 3 }), perPrincipalLimiter({ name: "flights-person", capacity: 15, refillPerSecond: 1.5 }), auditMutations, flightRoutes);
+app.use("/v1/hotels", authenticate, perTenantLimiter({ name: "hotels", capacity: 30, refillPerSecond: 3 }), perPrincipalLimiter({ name: "hotels-person", capacity: 15, refillPerSecond: 1.5 }), auditMutations, hotelRoutes);
 app.use("/v1/buses", authenticate, perTenantLimiter({ name: "buses", capacity: 30, refillPerSecond: 3 }), auditMutations, busRoutes);
 app.use("/v1/mobility", authenticate, perTenantLimiter({ name: "mobility", capacity: 60, refillPerSecond: 5 }), auditMutations, mobilityRoutes);
-app.use("/v1/travelers", authenticate, perTenantLimiter({ name: "travelers", capacity: 30, refillPerSecond: 3 }), auditMutations, travelerRoutes);
-app.use("/v1/trips", authenticate, perTenantLimiter({ name: "trips", capacity: 30, refillPerSecond: 3 }), auditMutations, tripRoutes);
-app.use("/v1/orders", authenticate, perTenantLimiter({ name: "orders", capacity: 20, refillPerSecond: 2 }), auditMutations, orderRoutes);
+app.use("/v1/travelers", authenticate, perTenantLimiter({ name: "travelers", capacity: 30, refillPerSecond: 3 }), perPrincipalLimiter({ name: "travelers-person", capacity: 15, refillPerSecond: 1.5 }), auditMutations, travelerRoutes);
+app.use("/v1/trips", authenticate, perTenantLimiter({ name: "trips", capacity: 30, refillPerSecond: 3 }), perPrincipalLimiter({ name: "trips-person", capacity: 20, refillPerSecond: 2 }), auditMutations, tripRoutes);
+app.use("/v1/orders", authenticate, perTenantLimiter({ name: "orders", capacity: 20, refillPerSecond: 2 }), perPrincipalLimiter({ name: "orders-person", capacity: 10, refillPerSecond: 1 }), auditMutations, orderRoutes);
+app.use("/v1/fx", authenticate, perTenantLimiter({ name: "fx-quotes", capacity: 20, refillPerSecond: 1 }), auditMutations, fxRoutes);
+app.use("/v1/treasury", authenticate, requireRole("admin"), perTenantLimiter({ name: "treasury", capacity: 30, refillPerSecond: 1 }), auditMutations, treasuryRoutes);
+app.use("/v1/ops", authenticate, requireRole("admin", "agent"), perTenantLimiter({ name: "ops", capacity: 60, refillPerSecond: 2 }), auditMutations, opsRoutes);
+app.use("/v1/support", authenticate, requireRole("admin", "agent"), perTenantLimiter({ name: "support-desk", capacity: 120, refillPerSecond: 4 }), auditMutations, supportDeskRoutes);
 
 app.use(errorHandler); // must be last
 

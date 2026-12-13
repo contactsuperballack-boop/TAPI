@@ -54,7 +54,7 @@ function RequestCard({ r, scope, userId, api, onChanged, setNotice }) {
   async function reveal() { setBusy(true); try { setDetails(await api.revealTraveller(r.id)); } catch (ex) { setNotice({ tone: "bad", text: errText(ex) }); } finally { setBusy(false); } }
   const done = (msg) => { setSheet(null); setDetails(null); setNotice({ tone: "ok", text: msg }); onChanged(); };
   return (
-    <article className="card item" aria-label={`${r.travellerName || "Traveller"} ${d.title}`}>
+    <article className="card item request-card" aria-label={`${r.travellerName || "Traveller"} ${d.title}`}>
       <div className="top">
         <div className="row" style={{ alignItems: "start" }}><span className="ico"><Icon name={r.itemKind === "flight" ? "plane" : "bed"} /></span>
           <div><strong>{d.title}</strong><div className="lines">{d.lines.map((l, i) => <span key={i}>{l}</span>)}</div>

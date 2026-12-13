@@ -169,6 +169,15 @@ node src/scripts/pollBookings.js --once   # single pass (cron / scheduled job)
 - `npm run outbox:dispatch` (or `-- --once`). Dead-lettered events: `SELECT * FROM booking_outbox WHERE dead_at IS NOT NULL;`. Fix the cause, then clear `dead_at` and set `available_at = now()` to retry.
 - Advisory locks: reconcile `875309001`, poller `875309002`, outbox `875309003`.
 
+## Pay-first checkout recovery (Sprint 6)
+
+- Run `npm run prepayment:recover` as a supervised worker (or `npm run prepayment:recover -- --once` for a single pass). Docker Compose includes the `prepayment-recovery` service.
+- The worker calls Paystack's server-side verify endpoint for pending checkout references. A matching `success` is recorded through the same transactional capture/outbox path as the signed webhook. A verified `failed`/`abandoned` transaction expires the unpaid reservation. A checkout with no persisted provider reference is not auto-expired after a process crash; it is sent to human reconciliation because initialization may have succeeded before TAPI persisted the response.
+- If the outcome is unknown after the 20-minute checkout deadline, the worker moves the booking and checkout to reconciliation and creates a human attention case through the outbox. It does not release the offer or submit a supplier order.
+- Migration 036 adds `payments.provider_verified_at` and `payments.provider_verification_source`; `webhook_verified_at` remains for compatibility.
+- Migration 037 repairs the overlapping `agent_trip_items` status CHECK constraints from 015/034/035, preserving `awaiting_payment`, `ticketing_pending`, and consultant fulfilment states. Apply it before enabling any pay-first supplier.
+- Advisory lock: prepayment recovery `875309006`.
+
 ## Money: ledger and settlement (Sprint 10.6)
 
 - `npm run settle:sweep` (or `-- --once`). Re-drives in-doubt captures/voids/refunds with the SAME idempotency key (safe) and flags authorisations about to lapse while bookings are unresolved (audit action `SETTLEMENT_ESCALATION`).
@@ -176,3 +185,13 @@ node src/scripts/pollBookings.js --once   # single pass (cron / scheduled job)
 - The ledger cannot be edited (trigger). Corrections are new entries, never updates.
 - `capture_failed`: the booking stays confirmed. Contact the customer/provider; once resolved, a human re-drives the capture or refunds. Never re-capture without checking the provider for the idempotency key first.
 - Advisory locks: reconcile `875309001`, poller `875309002`, outbox `875309003`, settlement `875309004`.
+
+## Assistant
+
+- Default provider: Google Gemini Developer API Free tier, model `gemini-3.8-flash`. Google states that Free-tier content may be used to improve Google products; keep customer-facing privacy/consent controls in place and use synthetic data until those are approved.
+- The model factory requires `GEMINI_FREE_TIER_DATA_USE_ACKNOWLEDGED=true` as an explicit operator acknowledgement. This is not customer consent.
+- On (Gemini Free): set `AGENT_MODEL_PROVIDER=gemini`, `GEMINI_API_KEY`, and `GEMINI_FREE_TIER_DATA_USE_ACKNOWLEDGED=true`, restart. Off: unset the provider/key or acknowledgement and restart (the route answers 503 and the UI shows the banner).
+- Logs: `agent_turn` JSON events (agencyId, tripId, model, rounds, inputTokens, outputTokens, degraded, reason, tools). No message content is logged.
+- `degraded: true` with reason `MODEL_ERROR` / `MODEL_BUSY` / `TIMEOUT` / `MODEL_NETWORK` means the model API failed and the user got the safe fallback; nothing was changed. A rising rate means Gemini API errors or rate limits.
+- 429 `AGENT_LIMIT_REACHED`: the daily message cap. Raise `AGENT_MAX_MESSAGES_PER_TRIP_PER_DAY` / `..._PER_AGENCY_PER_DAY` and restart.
+- Stored tool results (role `tool` in `agent_trip_messages`) hold search offers so later messages can refer to them; they are not returned by the API.

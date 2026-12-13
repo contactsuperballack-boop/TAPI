@@ -22,6 +22,8 @@ jobs:
         node: [20, 22]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history, so the secret scan can read every commit
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -29,6 +31,12 @@ jobs:
       - run: npm ci
       - run: npm run check:syntax
       - run: npm run test:unit
+      - name: Secrets in the working tree
+        run: npm run security:check
+      - name: Secrets anywhere in git history
+        run: npm run security:history
+      - name: Dependency hygiene (lockfile sources and integrity)
+        run: npm run deps:check
       - name: Dependency audit (production deps; informational until baseline is clean)
         run: npm audit --omit=dev --audit-level=high
         continue-on-error: true
@@ -36,6 +44,7 @@ jobs:
   integration:
     name: Postgres integration (migrations + Jest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # a hung Jest run must fail visibly, not sit for hours
     services:
       postgres:
         image: postgres:16
@@ -81,6 +90,41 @@ jobs:
           NODE_ENV: test
           TEST_DATABASE_URL: postgres://tapi:tapi@localhost:5432/tapi_test
           DATABASE_URL: postgres://tapi:tapi@localhost:5432/tapi_test
+
+  integration-rls:
+    name: Postgres integration with row-level security enforced (informational until green)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: tapi
+          POSTGRES_PASSWORD: tapi
+          POSTGRES_DB: tapi_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tapi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      # Every request-path query runs as the restricted role tapi_app, so Postgres applies the tenant policies.
+      - name: Jest (integration, RLS enforced)
+        run: npm test
+        env:
+          NODE_ENV: test
+          RLS_MODE: enforce
+          TEST_DATABASE_URL: postgres://tapi:tapi@localhost:5432/tapi_test
+          DATABASE_URL: postgres://tapi:tapi@localhost:5432/tapi_test
+          DATABASE_URL_APP: postgres://tapi_app:tapi@localhost:5432/tapi_test
 
   web:
     name: Web build + tests

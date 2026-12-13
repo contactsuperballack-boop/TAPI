@@ -73,7 +73,8 @@ router.get("/:orderId", async (req, res, next) => {
     const order = await Orders.get(req.params.orderId, req.tenant.agencyId);
     if (!order) throw Errors.NotFound("Order");
     const bookings = await Orders.listBookings(order.id, req.tenant.agencyId);
-    res.json({ ...toOrderResponse(order), bookingIds: bookings.map((b) => b.id) });
+    const payment = await Payments.getByOrderId(order.id, req.tenant.agencyId);
+    res.json({ ...toOrderResponse(order), bookingIds: bookings.map((b) => b.id), payment: payment ? toPaymentResponse(payment) : null });
   } catch (err) {
     next(err);
   }
@@ -89,18 +90,38 @@ router.post("/:orderId/pay", requireIdempotencyKey, async (req, res, next) => {
     }
 
     const provider = getPaymentProvider();
+    let payableAmount = order.total_price;
+    let payableCurrency = order.currency;
+    let customerEmail = req.body && (req.body.customerEmail || req.body.email) || null;
+    if (provider.code === "paystack") {
+      let details;
+      try { details = await Orders.getPaystackPaymentDetails(order.id, req.tenant.agencyId); }
+      catch (detailError) {
+        if (detailError.code === "NGN_CUSTOMER_APPROVAL_REQUIRED") throw Errors.ValidationFailed(detailError.message);
+        throw detailError;
+      }
+      if (!details || !details.email && !customerEmail) throw Errors.ValidationFailed("A customer email is required for Paystack checkout.");
+      customerEmail = details.email || customerEmail;
+      if (details.currency !== "NGN") throw Errors.ValidationFailed("Paystack checkout accepts NGN only. Create and approve an exact NGN FX quote for every foreign-currency booking before payment.");
+      payableAmount = details.amount;
+      payableCurrency = "NGN";
+    }
     const { payment, isNew } = await Payments.createOrGetExisting({
       agencyId: req.tenant.agencyId,
       orderId: order.id,
-      provider: "mock", // single active provider in MVP — see paymentProviderRegistry.js
-      amount: order.total_price,
-      currency: order.currency,
+      provider: provider.code || "mock",
+      amount: payableAmount,
+      currency: payableCurrency,
       idempotencyKey: req.idempotencyKey,
     });
 
     if (!isNew && payment.provider_ref) {
-      // A completed attempt already exists for this key — never call the
-      // provider twice, same principle as booking creation.
+      // A persisted checkout is safe to return. A reference without a URL
+      // means the previous initialize response was ambiguous; do not create
+      // a second charge attempt automatically.
+      if (provider.code === "paystack" && !payment.checkout_url) {
+        return res.status(202).json({ ...toPaymentResponse(payment), reconciliationRequired: true });
+      }
       return res.status(200).json(toPaymentResponse(payment));
     }
 
@@ -111,12 +132,23 @@ router.post("/:orderId/pay", requireIdempotencyKey, async (req, res, next) => {
     // the stale checkout-less payment forever, permanently stranding the
     // client with no way to actually pay. Now it retries the provider call
     // against the SAME payment record and idempotency key.
-    const checkout = await provider.createCheckout({
-      orderId: order.id,
-      amount: order.total_price,
-      currency: order.currency,
-      idempotencyKey: req.idempotencyKey,
-    });
+    let checkout;
+    try {
+      checkout = await provider.createCheckout({
+        orderId: order.id,
+        amount: payableAmount,
+        currency: payableCurrency,
+        idempotencyKey: req.idempotencyKey,
+        customerEmail,
+        callbackUrl: resolvePaystackCallbackUrl(req.body && req.body.callbackUrl),
+      });
+    } catch (err) {
+      if (provider.code === "paystack" && err.definitive !== true && err.providerRef) {
+        await Payments.setProviderRef(payment.id, err.providerRef, null);
+        return res.status(202).json({ ...toPaymentResponse(payment), providerRef: err.providerRef, reconciliationRequired: true });
+      }
+      throw err;
+    }
     const updated = await Payments.setProviderRef(payment.id, checkout.providerRef, checkout.checkoutUrl);
 
     res.status(201).json(toPaymentResponse(updated));
@@ -132,6 +164,16 @@ router.post("/:orderId/refund", requireIdempotencyKey, async (req, res, next) =>
     if (!order) throw Errors.NotFound("Order");
 
     const payment = await Payments.getByOrderId(order.id, req.tenant.agencyId);
+    const priorRefund = await Payments.getRefundRequestByIdempotencyKey(req.tenant.agencyId, req.idempotencyKey);
+    if (priorRefund && priorRefund.order_id !== order.id) throw Errors.ValidationFailed("Refund idempotency key was already used for another order.");
+    if (priorRefund && priorRefund.status !== "reconciliation_required") {
+      if (priorRefund.status === "failed") return res.status(409).json({ orderId: order.id, status: "refund_failed", refund: { reference: priorRefund.provider_refund_reference, status: "failed", alreadyProcessed: true } });
+      return res.status(priorRefund.status === "processed" ? 200 : 202).json({ orderId: order.id, status: priorRefund.status === "processed" ? "cancelled" : "refund_pending", refund: { reference: priorRefund.provider_refund_reference, status: priorRefund.status, alreadyProcessed: true } });
+    }
+    const activeRefund = payment && await Payments.findActiveRefundForPayment(payment.id);
+    if (activeRefund && (!priorRefund || activeRefund.id !== priorRefund.id)) {
+      return res.status(409).json({ orderId: order.id, status: "refund_pending", refund: { reference: activeRefund.provider_refund_reference, status: activeRefund.status, detail: "A refund is already in progress for this payment." } });
+    }
 
     // Fix for a confirmed bug: idempotency was checked against order.status,
     // but a successful refund CHANGES order.status to 'cancelled' — so a
@@ -165,36 +207,62 @@ router.post("/:orderId/refund", requireIdempotencyKey, async (req, res, next) =>
     // after the transaction would always see the stale pre-transition value.
     const refundPendingBookingIds = [];
     for (const booking of bookings) {
-      if (booking.status === "confirmed") {
+      if (["confirmed", "refund_failed"].includes(booking.status)) {
         await Bookings.transition(booking.id, "refund_pending", { actor: req.tenant.apiClientId, reason: "order refund initiated" });
         refundPendingBookingIds.push(booking.id);
       }
     }
 
     const provider = getPaymentProvider();
-    // idempotencyKey passed through for when a real provider (Paystack/
-    // Stripe/etc.) replaces the mock — MockPaymentProvider ignores it, so
-    // provider-side refund idempotency is still NOT actually verified here;
-    // that requires a real provider's idempotency semantics, which don't
-    // exist yet. Stated, not silently assumed solved.
+    // Persist the deterministic Paystack refund reference BEFORE calling the
+    // provider. A very fast webhook can then be correlated even if it arrives
+    // before POST /refund returns to this request.
+    if (provider.code === "paystack") {
+      await Payments.recordRefundRequest({ agencyId: req.tenant.agencyId, orderId: order.id, paymentId: payment.id,
+        provider: provider.code, providerRefundReference: provider.getRefundReference(req.idempotencyKey),
+        amountMinor: Number(payment.captured_minor || 0), currency: payment.currency,
+        idempotencyKey: req.idempotencyKey, status: "reconciliation_required" });
+    }
+    // Paystack's unique refund reference lets retries retrieve the original
+    // request rather than create a second refund. The mock uses its local memo.
     let result;
     try {
-      result = await provider.refund({ providerRef: payment.provider_ref, amount: payment.amount, idempotencyKey: req.idempotencyKey });
+      result = await provider.refund({ providerRef: payment.provider_ref, amount: payment.amount, amountMinor: Number(payment.captured_minor || 0), idempotencyKey: req.idempotencyKey });
     } catch (err) {
-      // Fix for a real gap: previously a provider.refund() failure just
-      // propagated as a 500 with the booking(s) stuck wherever they were.
-      // Now the booking is explicitly marked refund_failed — visible,
-      // queryable, and distinct from 'confirmed' (money was never
-      // successfully returned) or 'refunded' (it was).
-      for (const bookingId of refundPendingBookingIds) {
-        await Bookings.transition(bookingId, "refund_failed", { actor: "system", reason: `provider refund failed: ${err.message}` });
+      if (provider.code === "paystack" && err.definitive !== true && err.refundReference) {
+        await Payments.recordRefundRequest({ agencyId: req.tenant.agencyId, orderId: order.id, paymentId: payment.id,
+          provider: provider.code, providerRefundReference: err.refundReference, amountMinor: Number(payment.captured_minor || 0),
+          currency: payment.currency, idempotencyKey: req.idempotencyKey, status: "reconciliation_required" });
+        return res.status(202).json({ orderId: order.id, status: "refund_reconciliation_required", refund: { reference: err.refundReference, status: "reconciliation_required" } });
+      }
+      if (provider.code === "paystack" && err.definitive === true) {
+        await Payments.updatePaystackRefundStatus(provider.getRefundReference(req.idempotencyKey), "refund_failed", null);
+      } else {
+        for (const bookingId of refundPendingBookingIds) {
+          await Bookings.transition(bookingId, "refund_failed", { actor: "system", reason: `provider refund failed: ${err.message}` });
+        }
       }
       throw err;
     }
 
-    // Local state updates wrapped in a transaction — fixes the other half
-    // of the confirmed gap: these were two independent writes that could
-    // partially land if the process died between them.
+    if (provider.code === "paystack") {
+      const providerStatus = String(result.status || "").toLowerCase();
+      const finalProcessed = ["processed", "success", "refunded"].includes(providerStatus);
+      await Payments.recordRefundRequest({ agencyId: req.tenant.agencyId, orderId: order.id, paymentId: payment.id,
+        provider: provider.code, providerRefundReference: result.refundReference || provider.getRefundReference(req.idempotencyKey),
+        amountMinor: Number(result.refundedMinor || payment.captured_minor || 0),
+        currency: result.currency || payment.currency, idempotencyKey: req.idempotencyKey,
+        status: finalProcessed ? "processing" : (["pending", "processing"].includes(providerStatus) ? providerStatus : "reconciliation_required") });
+      if (finalProcessed) await Payments.updatePaystackRefundStatus(result.refundReference || provider.getRefundReference(req.idempotencyKey), "refund_processed", null);
+      const latestRefund = await Payments.getRefundRequestByIdempotencyKey(req.tenant.agencyId, req.idempotencyKey);
+      if (latestRefund && latestRefund.status === "processed") return res.json({ orderId: order.id, status: "cancelled", refund: { ...result, status: "processed" } });
+      if (latestRefund && latestRefund.status === "failed") return res.status(409).json({ orderId: order.id, status: "refund_failed", refund: { ...result, status: "failed" } });
+      return res.status(202).json({ orderId: order.id, status: "refund_pending", refund: result });
+    }
+
+    // Local state updates wrapped in a transaction for providers whose refund
+    // result is already final. Paystack normally settles asynchronously and
+    // is finalised only by refund.processed webhook above.
     const { order: updatedOrder } = await db.withTransaction(async (tx) => {
       await tx.query(`UPDATE payments SET status='refunded' WHERE id=$1`, [payment.id]);
       const { rows } = await tx.query(`UPDATE orders SET status='cancelled' WHERE id=$1 RETURNING *`, [order.id]);
@@ -210,6 +278,21 @@ router.post("/:orderId/refund", requireIdempotencyKey, async (req, res, next) =>
     next(err);
   }
 });
+
+
+function resolvePaystackCallbackUrl(candidate) {
+  const configured = process.env.PAYSTACK_CALLBACK_URL;
+  if (!candidate) return configured || undefined;
+  try {
+    const requested = new URL(candidate);
+    const publicApp = new URL(process.env.PUBLIC_APP_URL || `http://localhost:${process.env.PORT || 3000}`);
+    // Only allow the configured application origin and its app route. This
+    // prevents the checkout endpoint becoming an arbitrary redirector.
+    const appPath = requested.pathname === "/app" || requested.pathname.startsWith("/app/");
+    if (requested.origin !== publicApp.origin || !appPath || requested.username || requested.password) return configured || undefined;
+    return requested.toString();
+  } catch (_) { return configured || undefined; }
+}
 
 function toOrderResponse(order) {
   return {

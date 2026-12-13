@@ -26,12 +26,14 @@ test("every TAPI booking state maps to an item status; unknown fails closed", ()
   assert.equal(mapBookingStatusToItemStatus("something_new"), "reconciliation_required");
   assert.notEqual(mapBookingStatusToItemStatus("reconciliation_required"), "confirmed");
   assert.equal(mapBookingStatusToItemStatus("price_changed"), "selected");
+  assert.equal(mapBookingStatusToItemStatus("ticketing_pending"), "ticketing_pending");
 });
 
 test("deriveTripState", () => {
   const it = (status) => ({ status });
   assert.equal(deriveTripState([it("confirmed"), it("confirmed")]), "booked");
   assert.equal(deriveTripState([it("confirmed"), it("booking")]), "booking");
+  assert.equal(deriveTripState([it("ticketing_pending")]), "booking");
   assert.equal(deriveTripState([it("confirmed"), it("selected")]), "partially_booked");
   assert.equal(deriveTripState([it("confirmed"), it("failed")]), "needs_attention");
   assert.equal(deriveTripState([it("confirmed"), it("cancelled")]), "booked");
@@ -70,13 +72,13 @@ test("price labels never claim 'confirmed' for mock or stale data", () => {
   assert.equal(labelPrice({ source: "model", validatedAt: NOW, now: NOW }), "unverified");
 });
 
-test("model view is an allowlist: passport, DOB, phone, email, loyalty numbers never appear", () => {
+test("model view is minimal: only home airport and approved preferences are exposed", () => {
   const traveller = { id: "t1", firstName: "Ada", lastName: "Obi", passportNumber: "A12345678", dateOfBirth: "1990-01-02", phone: "+2348012345678", email: "ada@example.com", homeAirport: "ABV",
     preferences: { cabinClass: "economy", hotelTier: "4-star", secretNote: "x" }, loyaltyPrograms: [{ program: "BA", accountNumber: "99887766" }] };
   const view = toModelView(traveller);
-  assert.deepEqual(view.loyaltyPrograms, ["BA"]);
+  assert.deepEqual(Object.keys(view).sort(), ["homeAirport", "preferences"]);
   assert.equal(view.preferences.secretNote, undefined);
-  assertNoSecrets(view, ["A12345678", "1990-01-02", "+2348012345678", "ada@example.com", "99887766", "Obi"]);
+  assertNoSecrets(view, ["A12345678", "1990-01-02", "+2348012345678", "ada@example.com", "99887766", "Obi", "Ada", "t1"]);
   assert.throws(() => assertNoSecrets({ x: "A12345678" }, ["A12345678"]));
 });
 

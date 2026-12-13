@@ -10,6 +10,10 @@ const { writeAuditEvent } = require("../middleware/auditLog");
 const { settleOrder } = require("../services/settlementService");
 const { getPaymentProvider } = require("../services/paymentProviderRegistry");
 const dbq = require("../db");
+const { OpsCases } = require("../repositories/opsCases");
+const { Bookings } = require("../repositories");
+const opsService = require("../services/opsCaseService");
+const { executePrepaidBooking } = require("../services/prepaymentBookingExecutor");
 
 const LOCK_KEY = 875309003; // "tapi:outbox" — distinct from reconcile (…001) and poller (…002)
 const INTERVAL_MS = Number(process.env.OUTBOX_INTERVAL_MS) || 5000;
@@ -24,12 +28,30 @@ async function settleForBookingEvent(row) {
 }
 
 const handlers = {
+  // Safe bridge until the prepaid booking executor lands: capture is durable,
+  // but we must never run the ordinary settlement path against a reserved
+  // booking or treat payment capture as booking confirmation.
+  "booking.payment_captured": async (row) => {
+    const result = await executePrepaidBooking({ bookingId: row.booking_id });
+    if (result.action === "attention_required") {
+      await opsService.openForUnresolvedBooking({
+        row: { ...row, payload: { ...(row.payload || {}), reason: result.reason || "PREPAID_BOOKING_NEEDS_HUMAN_REVIEW" } },
+        Bookings, OpsCases,
+      });
+      await writeAuditEvent({ agencyId: row.agency_id, actor: "outbox", action: "PREPAID_BOOKING_NEEDS_ATTENTION", resourceType: "booking", resourceId: row.booking_id, metadata: { ...row.payload, reason: result.reason } });
+    } else {
+      await writeAuditEvent({ agencyId: row.agency_id, actor: "outbox", action: "PREPAID_BOOKING_EXECUTION", resourceType: "booking", resourceId: row.booking_id, metadata: { ...row.payload, result } });
+    }
+  },
   "booking.reconciliation_required": async (row) => {
+    await opsService.openForUnresolvedBooking({ row, Bookings, OpsCases }); // a person now owns this: idempotent per booking
     await settleForBookingEvent(row); // holds money, or escalates if an authorisation is about to lapse
     // Audit writes are idempotent enough for an ops flag; a duplicate flag is harmless.
     await writeAuditEvent({ agencyId: row.agency_id, actor: "outbox", action: "BOOKING_NEEDS_ATTENTION", resourceType: "booking", resourceId: row.booking_id, metadata: row.payload });
   },
   "booking.*": async (row) => {
+    // The system resolved the booking (confirmed / failed / cancelled): close any open case for it.
+    if (["booking.confirmed", "booking.failed", "booking.cancelled"].includes(row.event_type)) await opsService.closeForResolvedBooking({ row, OpsCases });
     await settleForBookingEvent(row);
     await writeAuditEvent({ agencyId: row.agency_id, actor: "outbox", action: "BOOKING_EVENT", resourceType: "booking", resourceId: row.booking_id, metadata: { event: row.event_type, ...row.payload } });
   },

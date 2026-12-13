@@ -85,9 +85,11 @@ const AMBIGUOUS_SUPPLIER_ERROR_CODES = new Set(["SUPPLIER_TIMEOUT", "SUPPLIER_UN
  * @param {Error & {code?: string}} err
  * @returns {'failed'|'reconciliation_required'}
  */
+// Deprecated shim kept for existing callers (hotels, buses). It delegates to the FAIL-SAFE policy in domain/bookingFailure.js:
+// only provable refusals are 'failed'; everything else, including unexpected exceptions after a supplier replied, is
+// 'reconciliation_required'. The previous version treated any unrecognised error as 'failed'.
 function classifyBookingFailure(err) {
-  if (err && AMBIGUOUS_SUPPLIER_ERROR_CODES.has(err.code)) return "reconciliation_required";
-  return "failed";
+  return require("./bookingFailure").classifyBookingOutcome(err);
 }
 
 module.exports = { mapBookingState, classifyBookingFailure, VALID_STATES };
