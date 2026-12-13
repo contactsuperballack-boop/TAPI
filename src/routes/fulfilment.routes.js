@@ -81,6 +81,8 @@ router.post("/:id/reveal", async (req, res, next) => {
     if (!d) throw Errors.NotFound("Traveller");
     await Trips.event(r.agency_id, r.trip_id, "pii_revealed", { requestId: r.id, by: actor(req) });
     res.set("Cache-Control", "no-store");
+    // The one deliberate exception to the response guard: this response, and only this field, may carry the passport number.
+    res.allowSecretField("passportNumber");
     res.json({ firstName: d.first_name, lastName: d.last_name, dateOfBirth: d.date_of_birth, passportNumber: d.passport_number, nationality: d.nationality, email: d.email, phone: d.phone });
   } catch (err) { next(err); }
 });
