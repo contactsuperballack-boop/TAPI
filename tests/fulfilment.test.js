@@ -27,14 +27,14 @@ async function agentFor(agency, email, role = "agent") {
 async function seedOffer(agencyId, price = 500) {
   const s = await db.query(`INSERT INTO searches (agency_id, type, criteria, status) VALUES ($1,'flight','{}','completed') RETURNING id`, [agencyId]);
   return (await db.query(`INSERT INTO offers (search_id, agency_id, type, supplier_code, supplier_offer_ref, price, currency, payload, expires_at)
-    VALUES ($1,$2,'flight','letsfg',$3,$4,'USD','{"airline":"BA"}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, agencyId, `ref-${Math.random()}`, price])).rows[0].id;
+    VALUES ($1,$2,'flight','letsfg',$3,$4,'NGN','{"airline":"BA"}', now() + interval '1 hour') RETURNING id`, [s.rows[0].id, agencyId, `ref-${Math.random()}`, price])).rows[0].id;
 }
 // agency A: a client with full details, a trip, one proposed item, approved with fulfilment=agent_assisted by `agent`.
 async function requested(agent, { price = 500 } = {}) {
   const client = (await request(app).post("/v1/travelers").set(bearer(agent.token)).send({ firstName: "Chi", lastName: "Eze", email: `chi${Math.random()}@example.com`, passportNumber: "B7654321", nationality: "NG", dateOfBirth: "1985-05-05" })).body;
   const trip = (await request(app).post("/v1/trips").set(bearer(agent.token)).send({ title: "For Chi", travelerId: client.id })).body;
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(agent.token)).send({ kind: "flight", offerId: await seedOffer(A.agencyId, price) })).body;
-  const ap = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(agent.token)).send({ confirm: true, acknowledgedPrice: price, currency: "USD", clientConsent: true, fulfilment: "agent_assisted", travellerNote: "Window seat please" });
+  const ap = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(agent.token)).send({ confirm: true, acknowledgedPrice: price, currency: "NGN", clientConsent: true, fulfilment: "agent_assisted", travellerNote: "Window seat please" });
   expect(ap.status).toBe(201);
   return { client, trip, item, ap: ap.body };
 }
@@ -80,17 +80,17 @@ test("completing above the approved price is refused and records nothing; at or 
   const agent = await agentFor(A, "p1@acme.test");
   const { ap, trip, item, client } = await requested(agent, { price: 500 });
   await request(app).post(`/v1/fulfilment/${ap.requestId}/claim`).set(bearer(agent.token));
-  const over = await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 520, currency: "USD" });
+  const over = await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 520, currency: "NGN" });
   expect(over.status).toBe(409); expect(over.body.code).toBe("PRICE_EXCEEDS_APPROVAL");
   expect((await db.query(`SELECT status FROM agent_trip_approvals WHERE id=$1`, [ap.approvalId])).rows[0].status).toBe("active");
   expect((await db.query(`SELECT status FROM fulfilment_requests WHERE id=$1`, [ap.requestId])).rows[0].status).toBe("claimed");
-  expect((await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "", finalPrice: 400, currency: "USD" })).status).toBe(400);
-  const done = await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 480.5, currency: "USD", note: "Seat 14A" });
+  expect((await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "", finalPrice: 400, currency: "NGN" })).status).toBe(400);
+  const done = await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 480.5, currency: "NGN", note: "Seat 14A" });
   expect(done.status).toBe(200); expect(done.body.status).toBe("completed");
   const t = (await request(app).get(`/v1/trips/${trip.id}`).set(bearer(agent.token))).body;
   expect(t.status).toBe("booked"); expect(t.items[0].status).toBe("confirmed"); expect(t.items[0].confirmation_ref).toBe("ABC123"); expect(Number(t.items[0].quoted_price)).toBe(480.5); expect(t.items[0].price_label).toBe("confirmed");
   expect((await db.query(`SELECT status FROM agent_trip_approvals WHERE id=$1`, [ap.approvalId])).rows[0].status).toBe("consumed");
-  expect((await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 480.5, currency: "USD" })).status).toBe(409);
+  expect((await request(app).post(`/v1/fulfilment/${ap.requestId}/complete`).set(bearer(agent.token)).send({ confirmationRef: "ABC123", finalPrice: 480.5, currency: "NGN" })).status).toBe(409);
   expect(mailer.outbox.some((m) => m.to === client.email && /ABC123/.test(m.text))).toBe(true);
 });
 
@@ -107,7 +107,7 @@ test("decline marks the item failed and revokes the approval; reprice sends it b
   expect((await request(app).post(`/v1/fulfilment/${r.ap.requestId}/reprice`).set(bearer(agent.token)).send({ newPrice: 560, note: "Fare class sold out" })).status).toBe(200);
   const t = (await request(app).get(`/v1/trips/${r.trip.id}`).set(bearer(agent.token))).body;
   expect(t.items[0].status).toBe("selected"); expect(Number(t.items[0].quoted_price)).toBe(560); expect(t.status).toBe("itinerary_ready");
-  const again = await request(app).post(`/v1/trips/${r.trip.id}/items/${r.item.id}/approve`).set(bearer(agent.token)).send({ confirm: true, acknowledgedPrice: 560, currency: "USD", clientConsent: true, fulfilment: "agent_assisted" });
+  const again = await request(app).post(`/v1/trips/${r.trip.id}/items/${r.item.id}/approve`).set(bearer(agent.token)).send({ confirm: true, acknowledgedPrice: 560, currency: "NGN", clientConsent: true, fulfilment: "agent_assisted" });
   expect(again.status).toBe(201); expect(again.body.requestId).not.toBe(r.ap.requestId);
 });
 
@@ -134,7 +134,7 @@ test("direct travellers (house agency): cannot reach the queue; see their reques
   expect((await request(app).get("/v1/fulfilment").set(bearer(trav.token))).status).toBe(403);
   const trip = (await request(app).post("/v1/trips").set(bearer(trav.token)).send({ title: "Mine" })).body;
   const item = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(trav.token)).send({ kind: "flight", offerId: await seedOffer(house) })).body;
-  const ap = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(trav.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "USD", fulfilment: "agent_assisted" });
+  const ap = await request(app).post(`/v1/trips/${trip.id}/items/${item.id}/approve`).set(bearer(trav.token)).send({ confirm: true, acknowledgedPrice: 500, currency: "NGN", fulfilment: "agent_assisted" });
   expect(ap.status).toBe(201);
   await request(app).post(`/v1/fulfilment/${ap.body.requestId}/claim`).set(bearer(houseAgent.token));
   const seen = (await request(app).get(`/v1/trips/${trip.id}`).set(bearer(trav.token))).body.items[0];
@@ -143,7 +143,7 @@ test("direct travellers (house agency): cannot reach the queue; see their reques
   await db.query(`UPDATE agencies SET traveller_self_booking=false WHERE id=$1`, [house]);
   try {
     const item2 = (await request(app).post(`/v1/trips/${trip.id}/items`).set(bearer(trav.token)).send({ kind: "flight", offerId: await seedOffer(house, 300) })).body;
-    const body = { confirm: true, acknowledgedPrice: 300, currency: "USD" };
+    const body = { confirm: true, acknowledgedPrice: 300, currency: "NGN" };
     const auto = await request(app).post(`/v1/trips/${trip.id}/items/${item2.id}/approve`).set(bearer(trav.token)).send({ ...body, fulfilment: "automated" });
     expect(auto.status).toBe(403); expect(auto.body.code).toBe("SELF_BOOKING_DISABLED");
     const forced = await request(app).post(`/v1/trips/${trip.id}/items/${item2.id}/approve`).set(bearer(trav.token)).send(body);
