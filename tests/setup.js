@@ -12,6 +12,10 @@ for (const k of Object.keys(process.env)) {
   if (/^(LETSFG_|TIQWA_|DOMESTIC_SUPPLIER|FLIGHT_SUPPLIER_CODE|FX_)/.test(k)) delete process.env[k];
 }
 
+// The default flight supplier is now LetsFG over MCP (a traveller's own connection), which refuses agency API keys with 503.
+// These suites drive the legacy PFS supplier through a mocked fetch, so they opt in to it explicitly.
+process.env.LETSFG_LEGACY_DEVELOPER_API_ENABLED = "true";
+
 // Fix for a confirmed test-environment problem: dozens of test cases
 // hitting the same tenant within one suite exhausted real rate limits
 // partway through, so later tests got 429 instead of the response they

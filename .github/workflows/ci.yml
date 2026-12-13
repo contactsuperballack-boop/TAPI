@@ -44,6 +44,7 @@ jobs:
   integration:
     name: Postgres integration (migrations + Jest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # a hung Jest run must fail visibly, not sit for hours
     services:
       postgres:
         image: postgres:16
@@ -93,6 +94,7 @@ jobs:
   integration-rls:
     name: Postgres integration with row-level security enforced (informational until green)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     continue-on-error: true
     services:
       postgres:
