@@ -3,7 +3,7 @@
 #   poller   : node src/scripts/pollBookings.js
 #   outbox   : node src/scripts/dispatchOutbox.js
 #   migrate  : node src/db/migrate.js        (run once per release, before the others)
-FROM node:20-alpine
+FROM node:25-alpine
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
